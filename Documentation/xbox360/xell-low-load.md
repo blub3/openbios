@@ -40,10 +40,14 @@ so nothing changes for BootX, for Mac OS X or for the drivers. A profile copy
 of the firmware (one that names another mkext) is converted the same way.
 
 `0x02800000` was chosen because the image then ends at `0x028DD894`: below
-`0x03000000`, the lowest limit of the three loaders, and above the first
-32 MiB, which Mac OS X gets as its first memory bank. BootX claims
-`0x00004000`-`0x03FFFFFF` for the kernel and its drivers but fills it from the
-bottom, and its own memory grows down from `0x04000000`.
+`0x03000000`, the lowest limit of the three loaders, and far above the start
+of memory, where the oldest loader keeps its page table.
+
+The load copy is needed only for the first moments: until the entry code has
+copied the image and sent the waiting threads on (next section). After that it
+is unused memory. BootX clears it: BootX-75 `main.c` runs
+`bzero((char *)kImageAddr, kImageSize)`, which is `0x00004000`-`0x03FFFFFF`
+(`sl.h`). The BootX version installed on the console was not read.
 
 ### The five waiting threads
 
@@ -65,11 +69,11 @@ Loaded at its link address, the firmware skips this code. For a start through
 the XeLL that Aurora starts, with the file as built, the only difference is one
 comparison and one branch.
 
-A firmware from before this change also starts from a low-load file, but its
-five threads stay at `0x02800060`. The platform driver then finds no threads at
-`0x07E00060`: Mac OS X runs on one thread as usual, the idle threads keep
-their normal priority and slow the main thread down (measured earlier: a busy
-loop takes 4.58 s instead of 2.4 s), and SMP cannot start.
+A firmware from before this change must not be converted. Its main thread
+starts from a low-load file, but its five threads stay at `0x02800060`, in
+memory that BootX clears a little later. A thread that fetches from there again
+runs into zero words. The tool looks for the forward in the entry code and
+refuses a firmware without it.
 
 ## Host check
 
@@ -94,7 +98,7 @@ checks:
   entry code;
 - nothing writes into the loader's own code while threads may still be in it.
 
-With `--old-firmware` the test accepts a firmware from before the thread
+With `--old-firmware` the test looks at a firmware from before the thread
 forward and reports where its threads stay.
 
 ## What is not known

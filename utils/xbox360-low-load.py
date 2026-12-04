@@ -21,12 +21,14 @@ The default load address 0x02800000 is chosen so that:
   - the image ends below 0x03000000, which the XeLL builds from November 2020
     to October 2026 need (they stage the image below their copy of the file),
     and so below the newer limit 0x05FE0000 as well;
-  - it lies above the first 32 MiB, which Mac OS X gets as its first memory
-    bank, and below 0x04000000, where BootX's load area starts. BootX fills its
-    kernel area from the bottom and its own memory from 0x04000000 down, so
-    nothing writes here during a normal start.
-The second point only matters for a firmware older than the thread forward in
-start.S: with it, the five waiting threads stay in the "b ." of the load copy.
+  - it lies far above the start of memory, where the oldest loader keeps its
+    page table.
+
+The load copy is only needed until the entry code has copied the image and
+sent the five waiting hardware threads on to the run address (the thread
+forward in start.S). BootX clears 0x00004000-0x03FFFFFF when it starts, the
+load copy included. A firmware without the thread forward would leave its
+threads in that memory, so the tool refuses to convert one.
 """
 import argparse
 import struct
@@ -124,6 +126,14 @@ def find_run_base(data, phdrs):
     raise LowLoadError('no self-relocating entry code found: this is not an Xbox 360 OpenBIOS image')
 
 
+def has_thread_forward(data, phdrs, run_base):
+    """True if the entry code holds the jump it copies behind the load copy's "b ." (slave_forward in start.S)."""
+    target = run_base + PARK_OFFSET
+    jump = struct.pack('>4I', 0x3C000000 | target >> 16, 0x60000000 | (target & 0xFFFF), 0x7C0903A6, 0x4E800420)
+    first = min(load_segments(phdrs), key=lambda p: p[3])
+    return jump in data[first[1]:first[1] + min(first[4], 0x4000)]
+
+
 def low_load(data, load_address=DEFAULT_LOAD_ADDRESS, force=False):
     """Returns (new file contents, description) with all load addresses moved to load_address."""
     ehdr, phdrs, shdrs = read_elf(data)
@@ -140,9 +150,13 @@ def low_load(data, load_address=DEFAULT_LOAD_ADDRESS, force=False):
         raise LowLoadError('load address 0x%08x overlaps the firmware\'s run address 0x%08x' %
                            (load_address, run_base))
     if not force:
-        if load_address < 0x02000000:
-            raise LowLoadError('load address 0x%08x lies in the memory Mac OS X uses (use --force to allow)' %
-                               load_address)
+        if load_address != run_base and not has_thread_forward(data, phdrs, run_base):
+            raise LowLoadError('this firmware has no thread forward in its entry code: its five waiting threads '
+                               'would stay in the load copy, which BootX clears. Build it from a source with the '
+                               'forward (use --force to convert it anyway)')
+        if load_address < 0x01000000:
+            raise LowLoadError('load address 0x%08x is in the first 16 MiB, where the oldest XeLL loader keeps '
+                               'its page table (use --force to allow)' % load_address)
         if load_address != run_base and load_address + size >= LOAD_END_LIMIT:
             raise LowLoadError('the image would end at 0x%08x, not below 0x%08x (use --force to allow)' %
                                (load_address + size, LOAD_END_LIMIT))
@@ -171,7 +185,8 @@ def main():
     parser.add_argument('output')
     parser.add_argument('--load-address', type=lambda v: int(v, 0), default=DEFAULT_LOAD_ADDRESS,
                         help='physical address XeLL loads the image at (default 0x%08x)' % DEFAULT_LOAD_ADDRESS)
-    parser.add_argument('--force', action='store_true', help='allow a load address outside the checked range')
+    parser.add_argument('--force', action='store_true',
+                        help='allow a load address outside the checked range and a firmware without the thread forward')
     args = parser.parse_args()
     try:
         with open(args.input, 'rb') as f:
