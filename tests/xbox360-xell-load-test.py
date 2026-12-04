@@ -546,6 +546,7 @@ def tool_checks():
     struct.pack_into('>I', image, 0, 0x48000100)            # b +0x100
     struct.pack_into('>I', image, PARK, BRANCH_SELF)
     struct.pack_into('>2I', image, 0x100, 0x3C6007E0, 0x38630000)   # lis r3, 0x07E0; addi r3, r3, 0
+    struct.pack_into('>4I', image, 0x140, 0x3C0007E0, 0x60000060, 0x7C0903A6, 0x4E800420)   # slave_forward
     names = b'\0.text\0.bss\0.shstrtab\0'
     offset = 0x100
     sections = [(0, 0, 0, 0, 0, 0), (1, 1, 6, run, offset, size), (7, SHT_NOBITS, 3, run + size, offset + size, 0x200),
@@ -570,7 +571,7 @@ def tool_checks():
     assert low[offset:shoff] == data[offset:shoff], 'the tool changed more than headers'
     assert lowload.find_run_base(low, phdrs) == run
     assert lowload.low_load(low, run)[0] == data, 'moving back does not give the original file'
-    for bad_address, force in ((0x01000000, False), (0x02F00800, False), (0x05800000, False), (run - 0x200, True)):
+    for bad_address, force in ((0x00800000, False), (0x02F00800, False), (0x05800000, False), (run - 0x200, True)):
         try:
             lowload.low_load(data, bad_address, force)
         except lowload.LowLoadError:
@@ -584,6 +585,14 @@ def tool_checks():
         pass
     else:
         raise AssertionError('the tool accepted an image without self-relocating entry code')
+    old = bytearray(data)
+    struct.pack_into('>I', old, offset + 0x148, 0x60000000)
+    try:
+        lowload.low_load(bytes(old))
+    except lowload.LowLoadError:
+        assert lowload.low_load(bytes(old), force=True)[0][offset:shoff] == bytes(old[offset:shoff])
+    else:
+        raise AssertionError('the tool accepted a firmware without the thread forward')
     print('low-load tool: headers moved, contents unchanged, round trip identical, bad input refused')
 
 
@@ -591,8 +600,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('firmware', nargs='?', help='firmware ELF as built (default: obj-ppc/openbios-xbox360.elf)')
     parser.add_argument('--old-firmware', action='store_true',
-                        help='accept a firmware from before the thread forward in start.S: its waiting threads '
-                             'stay in the load copy')
+                        help='look at a firmware from before the thread forward in start.S: its waiting threads '
+                             'stay in the load copy, which BootX clears, so its low-load copy is not for a console')
     args = parser.parse_args()
     tool_checks()
 
@@ -607,7 +616,7 @@ def main():
     base, end = lowload.image_span(phdrs)
     if base != lowload.find_run_base(plain, phdrs):
         sys.exit('%s is already a low-load copy: give the ELF as built' % path)
-    low, text = lowload.low_load(plain)
+    low, text = lowload.low_load(plain, force=args.old_firmware)
     print('%s: image 0x%08x-0x%08x; low-load copy %s' % (path.name, base, end, text))
     everyone_early = [0] * 5
 
@@ -634,8 +643,8 @@ def main():
         print('low-load, %s: loads; %d steps; firmware at 0x%08x; threads wait at 0x%08x' %
               (name, result['steps'], result['run'], result['threads_at']))
     if not result['forwarded']:
-        print('PASS for a firmware without the thread forward: the waiting threads stay at 0x%08x' %
-              result['threads_at'])
+        print('PASS for the main thread only. This firmware has no thread forward: the waiting threads stay at '
+              '0x%08x, in memory BootX clears. Do not use its low-load copy on a console.' % result['threads_at'])
         return
 
     # Threads that arrive at other times: before the forward is written, between its two writes,

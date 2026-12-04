@@ -42,7 +42,8 @@ console test still to do are in [xell-low-load.md](xell-low-load.md).
   (October 2026) on refuse an image that ends at or above `0x05FE0000`; the ELF
   as built ends at `0x07EDD894`. The firmware's entry code already copies the
   image to its link address, so code, data and the run address `0x07E00000` do
-  not change.
+  not change. The tool refuses a firmware without the thread forward below,
+  because BootX clears the memory its waiting threads would stay in.
 - `arch/ppc/xbox360/start.S`: when the image was loaded away from its link
   address, send hardware threads 1 to 5 from the `b .` of the load copy to the
   `b .` at `0x07E00060`, where the platform driver expects them. Skipped when
