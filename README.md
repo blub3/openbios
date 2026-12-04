@@ -2,6 +2,38 @@
 
 This experimental fork of [osx360/openbios](https://github.com/osx360/openbios) extends the original Xbox 360 port of [OpenBIOS](https://github.com/openbios/openbios), the IEEE 1275 Open Firmware implementation. The upstream [OSX360 project](https://github.com/osx360) provides the Xbox 360 firmware port and Mac OS X boot support. This fork adds USB 2.0 storage, Tiger SSD autoboot and firmware handoffs for native HDMI and Xenos GPU tests.
 
+## Where the project stands
+
+State on 2026-12-04. Upstream's Xbox 360 port dates from June to October 2026. This fork added its firmware work between 2026-11-14 and 2026-11-23, and the firmware source has not needed a change since. Everything the project reached after that runs on this firmware: Tiger on all six hardware threads, and the Xenos GPU driver that is being written in the [companion drivers](https://github.com/blub3/osx360-drivers).
+
+```mermaid
+gantt
+    title OpenBIOS fork for OSX360, 2026
+    dateFormat YYYY-MM-DD
+    axisFormat %d %b
+    section Firmware (this fork)
+    USB 2.0 storage and Tiger SSD autoboot   :milestone, 2026-11-14, 0d
+    HDMI audio and 1080p tests               :done, 2026-11-20, 2d
+    Native HDMI timing passed to Tiger       :milestone, 2026-11-21, 0d
+    Scanout buffers for VBlank flips         :milestone, 2026-11-23, 0d
+    WindowServer test firmware released      :milestone, 2026-11-23, 0d
+    section Drivers on this firmware
+    SMP on six hardware threads              :milestone, 2026-11-25, 0d
+    Xenos GPU driver (in work)               :active, 2026-11-25, 10d
+```
+
+| Effort up to 2026-12-04 | |
+| --- | --- |
+| Commits over upstream | 11 on the default branch, and 6 more on `gpu/quartz-extreme` |
+| Size of the change | 32 files, with 1,870 lines added and 92 removed against upstream `master` |
+| Test branches | Five single-purpose branches for the HDMI and 1080p experiments |
+| Host simulations | Three, for the EHCI transfer path, the keyboard start and the EHCI handoff |
+| Last change to the firmware source | 2026-11-23 |
+
+**What runs on this firmware today.** Tiger uses all six hardware threads, in the drivers' `main` since 2026-11-25. The GPU driver is written on the drivers' branch `gpu/xenos-driver`: on 2026-12-04 WindowServer's compositor drew into a GPU surface that is shown without reading it back, with every pixel check exact for small updates. The desktop is not faster yet, and Quartz Extreme is switched on only for test runs. [GPU driver status](https://github.com/blub3/osx360-drivers#xenos-gpu-driver) · [GPU roadmap](https://github.com/blub3/osx360-drivers/blob/gpu/xenos-driver/docs/GPU-DRIVER-ROADMAP.md)
+
+**How the work is done.** [blub3](https://github.com/blub3) owns the console, starts every boot by hand and tests each firmware build on it. The firmware changes were written with Codex, and the later SMP findings were made with Claude. A result counts only when it was seen on the console.
+
 ## What's working
 
 | Area | Verified result |
@@ -12,7 +44,7 @@ This experimental fork of [osx360/openbios](https://github.com/osx360/openbios) 
 | Native HDMI | OpenBIOS supplies the Slim's captured 720p timing and the native 1080p timing to Tiger. With the companion drivers, the TV confirmed both modes and audio played in both. |
 | Xenos scanout | Separate firmware builds reserve scanout storage for double buffering and queued triple buffering. The driver tests verified ordered VBlank flips, with zero dropped or out-of-order frames in the queued test. |
 | WindowServer test profiles | `WINAUTO.ELF` and `WINOVR.ELF` cold-booted Tiger with their matching driver archives. The overlapping profile passed two unarmed moves with eight ordered GPU fences per move and complete clipped and on-screen pixel checks. Quartz Extreme remains disabled. [Firmware prerelease](https://github.com/blub3/openbios/releases/tag/gpu-fw-windowserver) |
-| SMP groundwork | XeLL enters the image with threads 1–5 at offset `0x60`, and this firmware parks them there in a `b .` loop. Because OpenBIOS is linked at `0x07E00000`, outside Tiger's memory, the five threads stay parked and reachable after boot. The OSX360 drivers' SMP work turns this loop into a release mailbox and runs Tiger on two hardware threads with no firmware change. Measurements showed XeLL leaves all six threads with identical HID, LPCR and HRMOR settings and synchronized time bases. [SMP design](https://github.com/blub3/osx360-drivers/blob/claude/smp/docs/smp-design.md) |
+| SMP groundwork | XeLL enters the image with threads 1–5 at offset `0x60`, and this firmware parks them there in a `b .` loop. Because OpenBIOS is linked at `0x07E00000`, outside Tiger's memory, the five threads stay parked and reachable after boot. The OSX360 drivers' SMP work turns this loop into a release mailbox and runs Tiger on all six hardware threads with no firmware change. Measurements showed XeLL leaves all six threads with identical HID, LPCR and HRMOR settings and synchronized time bases. [SMP design](https://github.com/blub3/osx360-drivers/blob/main/docs/smp-design.md) |
 
 The Tiger DVD installer can see and format the USB SSD. Direct installation from DVD to that SSD remains open. The EHCI path is scoped to directly attached Bulk-Only Transport devices. EHCI hub transactions, periodic transfers, UAS and hotplug are outside the implemented path. [Hardware results](Documentation/xbox360/hardware-results.md) · [USB 2.0 implementation notes](Documentation/xbox360/usb2-bringup.md)
 
@@ -20,7 +52,7 @@ The Tiger DVD installer can see and format the USB SSD. Direct installation from
 
 - [`codex/usb2-ssd-boot`](https://github.com/blub3/openbios/tree/codex/usb2-ssd-boot) is the default branch. It includes the native HDMI timing handoff and uses the standard `Xbox360.mkext` name.
 - [`gpu/quartz-extreme`](https://github.com/blub3/openbios/tree/gpu/quartz-extreme) records the firmware sources and archive names used by the GPU test profiles. Quartz Extreme status is tracked in the companion drivers repository. [Firmware profile guide](https://github.com/blub3/openbios/blob/gpu/quartz-extreme/Documentation/xbox360-gpu-profiles.md) · [Driver milestone tracker](https://github.com/blub3/osx360-drivers/blob/gpu/quartz-extreme/docs/gpu-milestones.md)
-- [`claude/smp`](https://github.com/blub3/openbios/tree/claude/smp) is the base for SMP firmware work. Two-thread SMP currently needs no firmware change.
+- [`claude/smp`](https://github.com/blub3/openbios/tree/claude/smp) is the base for SMP firmware work. SMP on all six hardware threads needed no firmware change.
 
 | Firmware source tag | Use |
 | --- | --- |
