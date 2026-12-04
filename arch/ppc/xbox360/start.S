@@ -226,7 +226,40 @@ jump_point:
 	LOAD_REG_IMMEDIATE(r5, _end)
 	subf	r5, r3, r5
 	bl		copy_data
+
+	// XeLL sends threads 1-5 to offset 0x60 of the image it loaded. If that
+	// is not this copy (r10 = load address, see utils/xbox360-low-load.py),
+	// they spin in the "b ." of the load copy, or will arrive there. Send
+	// them on to the same "b ." in this copy, where XenonPlatform expects
+	// them: complete the jump behind the load copy's "b ." first, then turn
+	// that "b ." into a nop. A thread that arrives later runs straight
+	// through. Nothing changes when the image was loaded at its link address.
+	LOAD_REG_IMMEDIATE(r3, __vectors)
+	cmplw	r10, r3
+	beq		1f
+	addi	r3, r10, 0x64
+	LOAD_REG_IMMEDIATE(r4, slave_forward)
+	li		r5, slave_forward_end - slave_forward
+	bl		copy_data
+	lis		r6, 0x6000		// nop
+	stw		r6, 0x60(r10)
+	addi	r3, r10, 0x60
+	dcbst	0, r3
+	sync
+	icbi	0, r3
+	sync
+	isync
+1:
 	b		start_master
+
+// Copied to offset 0x64 of the load copy; 16 bytes, one round of copy_data.
+// A waiting thread loses r0 and CTR and keeps everything else.
+slave_forward:
+	lis		r0, slave_start@h
+	ori		r0, r0, slave_start@l
+	mtctr	r0
+	bctr
+slave_forward_end:
 
 // r3 = dest
 // r4 = source
