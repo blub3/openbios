@@ -60,14 +60,15 @@ them from there with SMP on.
 `start.S` therefore sends them on. After the image is complete at its link
 address, and only if it was loaded somewhere else, the main thread writes a
 four-instruction jump to `0x07E00060` behind the load copy's `b .` and then
-turns that `b .` into a `nop`, with the cache flushes `XenonSMP.cpp` uses for
-the same trick. Threads that are already spinning fall through; a thread that
+turns that `b .` into a `nop`, each with the cache flushes of the entry code's
+own copy routine. `XenonSMP.cpp` starts the threads with the same two steps in
+the same order. Threads that are already spinning fall through; a thread that
 arrives later runs straight through. A thread loses `r0` and `CTR`; XeLL's
 `r3` (its number), `r4`, `r5` and MSR stay.
 
 Loaded at its link address, the firmware skips this code. For a start through
-the XeLL that Aurora starts, with the file as built, the only difference is one
-comparison and one branch.
+the XeLL that Aurora starts, with the file as built, the only difference is
+four more instructions: the comparison and the branch around the forward.
 
 A firmware from before this change must not be converted. Its main thread
 starts from a low-load file, but its five threads stay at `0x02800060`, in
