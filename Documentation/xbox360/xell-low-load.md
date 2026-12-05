@@ -104,28 +104,50 @@ forward and reports where its threads stay.
 
 ## What is not known
 
-- Which loader the XeLL that Aurora starts has. The firmware as built loads
-  there today, which fits the sections loader. The low-load copy passes the
-  model of that loader, but only a start on the console shows it.
-- How a real XeLL differs from the models. They were written from the source
-  of four commits, not from a run.
-- Whether Mac OS X starts at all when the console was not started through the
-  dashboard first. Every result so far was measured after Aurora.
+- How a real XeLL differs from the models in detail. They were written from
+  the source of four commits, not from a run. On the test console both XeLL
+  builds loaded the low-load copy (see the test below).
+- Whether all five waiting threads sit in the moved copy on the console. The
+  platform driver finds the waiting loop at `0x07E00060`, but the threads were
+  not started in the test: six processors panic the kernel under the tested
+  driver profile on any firmware. The check needs a low-load copy of the
+  six-thread profile's firmware.
+- Graphics acceleration after a start with the low-load copy. No GPU driver
+  was loaded in the test.
 - The test's cache model assumes that `icbi` on one thread reaches the other
   threads. The platform driver's thread start relies on the same and works on
   six threads.
 
-## Test on the console (not done)
+## Test on the console (2026-12-05)
 
-Each step with its own `kboot.conf` entry and the usual checks, in this order,
-so that a failure points at one change:
+Xbox 360 Slim, Mac OS X 10.4.11, the build of branch
+`claude/xell-low-load-native-hdmi` at commit `3df9144`, one processor. Each
+start had its own `kboot.conf` entry and the same check sheet: SSH and the
+desktop processes, the same seven platform drivers, the whole device tree
+against a reference, memory size, the platform driver's lines about the
+waiting threads, an 8 MiB Ethernet round trip and audio output.
 
-1. the new firmware as built, started from Aurora's XeLL: nothing may differ;
-2. the low-load copy, started from Aurora's XeLL;
-3. the low-load copy, started from the XeLL in the flash.
+| Start | File | Started by | Result |
+| --- | --- | --- | --- |
+| 1 | the firmware as built (loads at `0x07E00000`) | XeLL from Aurora | passed. The device tree equals the earlier firmware's; all 54 node handles and references are lower by 4 |
+| 2 | the low-load copy (loads at `0x02800000`) | XeLL from Aurora | booted and passed every check but the device tree comparison as it was written: 30 lines differed from start 1. All were addresses and counters of Mac OS X's boot loader and kernel; every node handle was equal. Cause: see below |
+| 3 | the low-load copy | XeLL in the flash (power on with the eject button) | passed. No dashboard appeared, Mac OS X booted, 0 failures on the sheet, and the device tree is byte for byte equal to start 1's |
 
-For step 3 the default entry in `kboot.conf` must name a low-load file. A
-restart from Mac OS X still comes up in the dashboard.
+So the same file boots Mac OS X from both XeLL builds, and Mac OS X starts
+when the console was not started through the dashboard first.
+
+**Why start 2's device tree differed.** Mac OS X's own driver cache
+(`/System/Library/Extensions.mkext`) was out of date at that boot, because the
+Extensions folder had been changed nine minutes before. BootX then loads the
+drivers one by one, and its data and the kernel's objects land elsewhere
+(`BootArgs` at `01565000` instead of `00a46000`, `BootXCacheHits` `0x6081`
+instead of `0xc2`). A boot of the earlier firmware on the same day shows the
+same values, and start 3, 19 minutes later with a current cache, shows start
+1's. Compare device trees only between boots of the same kind.
+
+For a start through the XeLL in the flash the default entry in `kboot.conf`
+must name a low-load file. A restart from Mac OS X still comes up in the
+dashboard.
 
 ## Seen on the way, not changed
 
