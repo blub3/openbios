@@ -50,6 +50,9 @@ extern void setup_mmu(void);
 
 #define HASH_BITS		15
 #define HASH_SIZE		(2 << HASH_BITS)
+/* What the processor uses: 2^(18 + size field of SDR1) bytes. setup_mmu writes
+ * the size field MAX(HASH_BITS - 18, 0), and hash_page reads it back. */
+#define HASH_TABLE_BYTES	(1UL << (18 + MAX(HASH_BITS - 18, 0)))
 #define SEGR_BASE		0x0400
 
 #define FREE_BASE_1		0x00004000
@@ -460,8 +463,11 @@ setup_mmu(void)
         }
     }
 
-	// Configure SDR1 for the hash tables
-    memset((void *)HASH_BASE, 0, HASH_SIZE);
+	// Configure SDR1 for the hash tables.
+	// Clear the whole table the processor will search (256 KiB), not only
+	// HASH_SIZE (64 KiB): whatever the loader or an earlier run left in the
+	// other 192 KiB would otherwise be searched as page table entries.
+    memset((void *)HASH_BASE, 0, HASH_TABLE_BYTES);
 	mtsdr1(HASH_BASE | MAX(HASH_BITS - 18, 0));
 
 	// Reconfigure SLBs to cover 4GB of address space (16x 256MB segments).

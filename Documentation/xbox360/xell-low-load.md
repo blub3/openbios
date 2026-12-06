@@ -201,3 +201,12 @@ else is messages, each starting with "Trace:".
 
 Read the last "Trace:" line on the screen: the stop lies after it and before
 the line that should follow.
+
+### Variant with the whole page table cleared (branch `claude/xell-low-load-trace-clear`)
+
+The same trace, and `setup_mmu` clears all 256 KiB the processor searches,
+not only the first 64 KiB (see "Seen on the way" above; `FREE_BASE_2` keeps
+the firmware's own allocations above `0x08100000`, so nothing of its own lies
+there). The numbers under the banner are still counted before the clearing.
+If starts through the flash XeLL stop with the trace build and not with this
+one, the uncleared part was the cause. Not started on a console yet.
