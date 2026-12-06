@@ -42,6 +42,12 @@ extern unsigned int xbox360_trace_ic_faults;
 extern int xbox360_trace_ic_slot_at_setup;
 extern int xbox360_trace_ic_group_on_arrival;
 int xbox360_trace_ic_slot(int *valid);
+extern unsigned int xbox360_trace_group_writes;
+extern unsigned int xbox360_trace_group_log[8];
+extern unsigned int xbox360_trace_ic_overwriter;
+extern unsigned int xbox360_trace_ic_unanswered;
+extern int xbox360_trace_force;
+void xbox360_trace_ic_remove(void);
 
 #include "kernel.h"
 

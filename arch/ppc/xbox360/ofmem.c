@@ -348,6 +348,24 @@ hash_page(unsigned long ea, uint64_t phys, ucell mode)
         i = next_evicted_slot() + 1;
     i--;
 
+    /* Trace build 4: the writes into the interrupt controller's group, and
+     * whether one of them lands on the controller's entry. */
+    {
+        uint64_t ic_vsid = (XBOX360_IC_VIRT >> 28) + SEGR_BASE;
+        mPTE_64_t *ic_pp = (mPTE_64_t *)(unsigned long)
+            (sdr | (((ic_vsid << vsid_sh) & vsid_mask) & mask));
+
+        if (pp == ic_pp) {
+            if ((ea & ~0xFFFUL) != XBOX360_IC_VIRT && !xbox360_trace_ic_overwriter &&
+                pp[i].v && pp[i].avpn == ((ic_vsid << 12) >> 7) &&
+                pp[i].rpn == (XBOX360_IC_PHYS >> 12))
+                xbox360_trace_ic_overwriter = (ea >> 12) + 1;
+            if (xbox360_trace_group_writes < 8)
+                xbox360_trace_group_log[xbox360_trace_group_writes] = ((ea >> 12) << 4) | i;
+            xbox360_trace_group_writes++;
+        }
+    }
+
     {
     mPTE_64_t p = {
         // .avpn_low = avpn,
@@ -410,9 +428,15 @@ dsi_exception(void)
          * that entry has been pushed out, the lines below would map the
          * page onto physical address 0xF0000000 instead of the controller.
          * Here the fault is counted and answered with the right address. */
-        xbox360_trace_ic_faults++;
-        hash_page(dar, XBOX360_IC_PHYS, 0x6a);
-        return;
+        if (xbox360_trace_force) {
+            /* Trace build 4, forced test: no answer; the lines below map
+             * the page as they did before the trace builds. */
+            xbox360_trace_ic_unanswered++;
+        } else {
+            xbox360_trace_ic_faults++;
+            hash_page(dar, XBOX360_IC_PHYS, 0x6a);
+            return;
+        }
     }
     phys = ea_to_phys(dar, &mode);
     hash_page(dar, phys, mode);
@@ -448,6 +472,44 @@ unsigned int xbox360_trace_evictions;
 unsigned int xbox360_trace_ic_faults;
 int xbox360_trace_ic_slot_at_setup = -2;
 int xbox360_trace_ic_group_on_arrival = -2;
+unsigned int xbox360_trace_group_writes;
+unsigned int xbox360_trace_group_log[8];
+unsigned int xbox360_trace_ic_overwriter;
+unsigned int xbox360_trace_ic_unanswered;
+int xbox360_trace_force;
+
+/* Trace build 4: the interrupt controller's group of eight entries
+ * (hash_page's arithmetic). */
+static mPTE_64_t *
+trace_ic_group(void)
+{
+    uint64_t vsid = (XBOX360_IC_VIRT >> 28) + SEGR_BASE;
+    uint64_t pgidx = (XBOX360_IC_VIRT & 0x0FFFFFFF) >> PAGE_SHIFT;
+    uint64_t hash = ((vsid ^ pgidx) << 7) & 0x00003FFFFFFFFF80ULL;
+    uint64_t sdr = mfsdr1();
+    uint64_t htab_mask = 0x0FFFFFFF >> (28 - (sdr & 0x1F));
+    uint64_t mask = (htab_mask << 18) | 0x3FF80;
+
+    return (mPTE_64_t *)(unsigned long)(sdr | (hash & mask));
+}
+
+/* Trace build 4: take every entry for the interrupt controller's page out
+ * of its group, whatever physical address it names, and out of the
+ * processor's own table. The next use of the page then faults. Within one
+ * group the stored part of the page number names one page only. */
+void
+xbox360_trace_ic_remove(void)
+{
+    uint64_t vsid = (XBOX360_IC_VIRT >> 28) + SEGR_BASE;
+    mPTE_64_t *pp = trace_ic_group();
+    unsigned long ea = XBOX360_IC_VIRT;
+    int i;
+
+    for (i = 0; i < 8; i++)
+        if (pp[i].v && pp[i].avpn == ((vsid << 12) >> 7))
+            pp[i].v = 0;
+    asm volatile("tlbie %0" :: "r"(ea));
+}
 
 /* Trace build 3: the slot of the interrupt controller's entry in its group
  * of eight (the group hash_page uses for that page), or -1 if the entry is

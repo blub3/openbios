@@ -246,3 +246,31 @@ earlier numbers.
 - `GONE`, faults above 0, and the start goes on: the suspect is shown.
 - `in the page table`, and the start stops with no further line: the suspect
   is wrong; the read hangs for another reason.
+
+## Trace build 4 (`claude/xell-low-load-trace-group`)
+
+Made on 2026-12-06 after two eject starts with trace build 3 that booted with
+the controller's entry still in place (`ic 5 8 5 8 faults 0`, 1788 and 1778
+evictions). Build 3 cannot refute the suspect by not showing it: its own
+trace code may move the entry to a slot that is not hit.
+
+Two additions:
+
+| Line | What it tells |
+| --- | --- |
+| `writes into its group: W, page:slot ...; controller's entry overwritten by page: P` | before the loop: every write `hash_page` made into the controller's group (the first eight as page number and slot; `f0000` is the controller's own page), and the page whose entry was written over the controller's, or `none`. W of 1 means no other page ever goes there |
+| `FORCED TEST ...`, `entry taken out; reading the controller now. If no line follows, a missing entry gives the stop` | only when fewer than 8192 of the 16384 entries of the page table area had the valid bit on arrival (through Aurora: 3990; by the eject button: 16371, 16384). The controller's entry is taken out on purpose and the page fault path is left as before the trace builds |
+| `FORCED TEST went on: N reads, first X, last Y; ...` | the read came back. The entry is put back, the loop runs again, the start goes on |
+
+**A start through Aurora with this build is expected to stop if the suspect is
+right. Do not make it the stick's default outside that test.** After the stop:
+start by the eject button, which does not run the forced test.
+
+The property `xbox360-trace` gets `grp W page:slot ... over P force F U N X Y Z`
+behind the earlier numbers: F 1 if the forced test ran, U faults left
+unanswered, then what the forced loop read.
+
+Built on the owner's PC in the builder image of the workflow
+(`ghcr.io/openbios/openbios-builder:master`, the digest the workflow's log
+names). Control: commit `e211887` rebuilt there equals the workflow's file in
+all but the six bytes of the build time.

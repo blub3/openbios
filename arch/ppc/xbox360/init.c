@@ -809,6 +809,27 @@ static void xbox360_boot_wait(void)
     mdelay(100);
 }
 
+/* Trace build: the interrupt acknowledge loop, with a limit. Gives the
+ * number of reads that were not 0x7C, the first and the last of them, and
+ * whether the last read was still not 0x7C. */
+static unsigned int
+xbox360_trace_ack_loop(unsigned int *first, unsigned int *last, int *pending)
+{
+    unsigned int reads = 0;
+    uint64_t vector;
+
+    *first = *last = 0x7C;
+    while ((vector = in_be64((uint64_t*)(XBOX360_IC_VIRT + 0x50))) != 0x7C) {
+        if (reads == 0)
+            *first = (unsigned int)vector;
+        *last = (unsigned int)vector;
+        if (++reads == 1000000)
+            break;
+    }
+    *pending = vector != 0x7C;
+    return reads;
+}
+
 void
 arch_of_init(void)
 {
@@ -945,46 +966,96 @@ arch_of_init(void)
     int ic_slot = xbox360_trace_ic_slot(&ic_valid);
     unsigned int ic_evictions = xbox360_trace_evictions;
 
+    /* Trace build 4: the writes into the controller's group up to here
+     * (page:slot of the first eight), and the page whose entry was written
+     * over the controller's, if one was. */
+    unsigned int grp_writes = xbox360_trace_group_writes;
+    unsigned int grp_over = xbox360_trace_ic_overwriter;
+    char grp_text[96], over_text[12];
+    int grp_len = 0;
+
+    grp_text[0] = 0;
+    for (unsigned int g = 0; g < grp_writes && g < 8; g++)
+        grp_len += snprintf(grp_text + grp_len, sizeof(grp_text) - grp_len, " %x:%u",
+                            xbox360_trace_group_log[g] >> 4, xbox360_trace_group_log[g] & 15);
+    if (grp_over)
+        snprintf(over_text, sizeof(over_text), "%x", grp_over - 1);
+    else
+        snprintf(over_text, sizeof(over_text), "none");
+
     printk("Trace: interrupt controller page %s: slot %d at setup (%d of 8 valid before), slot %d now (%d valid), %u evictions\n",
            ic_slot < 0 ? "GONE from the page table" : "in the page table",
            xbox360_trace_ic_slot_at_setup, xbox360_trace_ic_group_on_arrival,
            ic_slot, ic_valid, ic_evictions);
+    printk("Trace: writes into its group: %u, page:slot%s; controller's entry overwritten by page: %s\n",
+           grp_writes, grp_text, over_text);
+
+    /* Trace build 4, forced test. Only when the page table area was not full
+     * on arrival, which so far means a start through Aurora (3990 of 16384
+     * entries with the valid bit; by the eject button 16371 and 16384). The
+     * controller's entry is taken out on purpose and the page fault path is
+     * left as it was before the trace builds. If a missing entry is what
+     * stops the firmware, this start stops here. */
+    int forced = 0, forced_pending = 0;
+    unsigned int forced_reads = 0, forced_first = 0x7C, forced_last = 0x7C;
+
+    if (xbox360_trace_htab[0][0] + xbox360_trace_htab[1][0] < 8192) {
+        printk("Trace: FORCED TEST, because the page table area was not full on arrival (a start through Aurora):\n");
+        printk("Trace: the controller's entry is taken out; faults on its page are handled as before the trace builds\n");
+        forced = 1;
+        xbox360_trace_force = 1;
+        xbox360_trace_ic_remove();
+        printk("Trace: entry taken out; reading the controller now. If no line follows, a missing entry gives the stop\n");
+    }
 
     // Ack all outstanding interrupts.
     // Trace build: the loop has a limit and reports what it read. Without
     // the limit it waits for ever, with no message, while a vector other
     // than 0x7C keeps coming.
     {
-        unsigned int ack_reads = 0;
-        uint64_t ack_vector, ack_first = 0x7C, ack_last = 0x7C;
+        unsigned int ack_reads, ack_first, ack_last;
+        int ack_pending;
 
-        while ((ack_vector = in_be64((uint64_t*)(XBOX360_IC_VIRT + 0x50))) != 0x7C) {
-            if (ack_reads == 0)
-                ack_first = ack_vector;
-            ack_last = ack_vector;
-            if (++ack_reads == 1000000)
-                break;
+        ack_reads = xbox360_trace_ack_loop(&ack_first, &ack_last, &ack_pending);
+        if (forced) {
+            forced_reads = ack_reads;
+            forced_first = ack_first;
+            forced_last = ack_last;
+            forced_pending = ack_pending;
+            printk("Trace: FORCED TEST went on: %u reads, first %x, last %x%s; faults on the page left unanswered: %u\n",
+                   forced_reads, forced_first, forced_last,
+                   forced_pending ? ", still not 7c" : "", xbox360_trace_ic_unanswered);
+            printk("Trace: so a missing entry does not stop the firmware here. Putting the entry back, reading again\n");
+            xbox360_trace_force = 0;
+            xbox360_trace_ic_remove();
+            ack_reads = xbox360_trace_ack_loop(&ack_first, &ack_last, &ack_pending);
         }
         printk("Trace: interrupt ack read %u vectors, first %x, last %x%s\n",
-               ack_reads, (unsigned int)ack_first, (unsigned int)ack_last,
-               ack_vector != 0x7C ? "; STILL PENDING, going on" : "");
+               ack_reads, ack_first, ack_last,
+               ack_pending ? "; STILL PENDING, going on" : "");
         printk("Trace: faults on the interrupt controller page, answered with its address: %u\n",
                xbox360_trace_ic_faults);
 
         /* The same numbers for Mac OS X: a start that boots needs no photo.
          * "htab": the four page table counts in the order of the screen's
-         * line; "ack": reads, first vector, last vector, 1 if still pending. */
+         * line; "ack": reads, first vector, last vector, 1 if still pending;
+         * "ic", "faults", "evict": trace build 3; "grp": writes into the
+         * controller's group and page:slot of the first eight; "over": the
+         * page written over the controller's entry; "force": 1 if the forced
+         * test ran, then unanswered faults and what its loop read. */
         {
-            char trace_text[128];
+            char trace_text[256];
 
             snprintf(trace_text, sizeof(trace_text),
-                     "htab %u %u %u %u ack %u %x %x %d ic %d %d %d %d faults %u evict %u",
+                     "htab %u %u %u %u ack %u %x %x %d ic %d %d %d %d faults %u evict %u grp %u%s over %s force %d %u %u %x %x %d",
                      xbox360_trace_htab[0][0], xbox360_trace_htab[0][1],
                      xbox360_trace_htab[1][0], xbox360_trace_htab[1][1],
-                     ack_reads, (unsigned int)ack_first, (unsigned int)ack_last,
-                     ack_vector != 0x7C,
+                     ack_reads, ack_first, ack_last, ack_pending,
                      xbox360_trace_ic_slot_at_setup, xbox360_trace_ic_group_on_arrival,
-                     ic_slot, ic_valid, xbox360_trace_ic_faults, ic_evictions);
+                     ic_slot, ic_valid, xbox360_trace_ic_faults, ic_evictions,
+                     grp_writes, grp_text, over_text,
+                     forced, xbox360_trace_ic_unanswered, forced_reads, forced_first,
+                     forced_last, forced_pending);
             set_property(find_dev("/chosen"), "xbox360-trace", trace_text,
                          strlen(trace_text) + 1);
         }
