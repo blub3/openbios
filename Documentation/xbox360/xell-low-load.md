@@ -201,3 +201,9 @@ else is messages, each starting with "Trace:".
 
 Read the last "Trace:" line on the screen: the stop lies after it and before
 the line that should follow.
+
+A start that boots leaves the numbers in the device tree, property
+`xbox360-trace` of `/chosen`: `htab` with the four page table counts in the
+order of the screen's line, then `ack` with the reads, the first and the last
+vector, and 1 if a vector was still pending. From Mac OS X:
+`ioreg -p IODeviceTree -w0 -n chosen | grep xbox360-trace`.
