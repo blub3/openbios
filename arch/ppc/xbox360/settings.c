@@ -18,37 +18,27 @@
 #include "libc/vsprintf.h"
 #include "xbox360/settings.h"
 
-/* Linked after the Forth dictionary (arch/ppc/build.xml), so that the slot
- * does not move it. Not const: its bytes are written into the file after the
- * build, and it is read through a volatile pointer. */
-struct xbox360_settings_slot xbox360_settings_slot = { XBOX360_SETTINGS_TAG, { 0 } };
+/* In a section of its own: the link script (ldscript) puts ".data.*" after
+ * every ".data", so the slot and the flag below lie after the Forth
+ * dictionary and the rest of the firmware's data, and move none of it; .bss
+ * and the heap at _end do not move either. Not const: its bytes are written
+ * into the file after the build, and it is read through a volatile pointer. */
+#define SETTINGS_DATA __attribute__((section(".data.xbox360_settings")))
 
+struct xbox360_settings_slot xbox360_settings_slot SETTINGS_DATA = { XBOX360_SETTINGS_TAG, { 0 } };
+
+/* Is c one of the characters in set? (c is never zero here.) */
 static int
-settings_name_char(char c)
+settings_in(const char *set, char c)
 {
-    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+    for (; *set; set++)
+        if (*set == c)
+            return 1;
+    return 0;
 }
 
-/* Characters allowed in boot-args: enough for flags (-v), names with values
- * (xe_pmapstats=1, debug=0x14e), and paths (rd=/dev/disk0s3). */
-static int
-settings_args_char(char c)
-{
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-           c == ' ' || c == '-' || c == '_' || c == '=' || c == '.' || c == ',' ||
-           c == ':' || c == '/';
-}
-
-static int
-settings_same(const char *a, unsigned int alen, const char *b)
-{
-    unsigned int i;
-
-    for (i = 0; i < alen; i++)
-        if (b[i] == '\0' || a[i] != b[i])
-            return 0;
-    return b[alen] == '\0';
-}
+#define SETTINGS_LOWER  "abcdefghijklmnopqrstuvwxyz0123456789"
+#define SETTINGS_UPPER  "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 int
 xbox360_settings_parse(const char *slot, unsigned int len, char *boot_args, unsigned int cap)
@@ -57,24 +47,20 @@ xbox360_settings_parse(const char *slot, unsigned int len, char *boot_args, unsi
      * the slot, where the tool looks for them (XBOX360_SETTINGS_TAG). */
     static const char tag_a[] = "OSX360-";
     static const char tag_b[] = "SETTINGS";
-    const char *text;
-    unsigned int end, start, i, eq, vlen, value = 0, value_len = 0;
-    int have_args = 0;
+    /* Names: lower case, digits and '-'. Values: also upper case, and enough
+     * punctuation for flags (-v), names with values (xe_pmapstats=1,
+     * debug=0x14e) and paths (rd=/dev/disk0s3). */
+    static const char name_chars[] = SETTINGS_LOWER "-";
+    static const char args_chars[] = SETTINGS_LOWER SETTINGS_UPPER " -_=.,:/";
+    const char *text = slot + XBOX360_SETTINGS_TAG_SIZE;
+    unsigned int end, start, i, eq, value = 0, value_len = 0;
 
     if (cap > 0)
         boot_args[0] = '\0';
-    if (len != XBOX360_SETTINGS_SLOT_SIZE || cap < XBOX360_SETTINGS_ARGS_SIZE)
-        return XBOX360_SETTINGS_BAD_TAG;
-    for (i = 0; i < 7; i++)
-        if (slot[i] != tag_a[i])
-            return XBOX360_SETTINGS_BAD_TAG;
-    for (i = 0; i < 8; i++)
-        if (slot[7 + i] != tag_b[i])
-            return XBOX360_SETTINGS_BAD_TAG;
-    if (slot[15] != '\0')
+    if (len != XBOX360_SETTINGS_SLOT_SIZE || cap < XBOX360_SETTINGS_ARGS_SIZE ||
+        memcmp(slot, tag_a, 7) != 0 || memcmp(slot + 7, tag_b, 9) != 0)
         return XBOX360_SETTINGS_BAD_TAG;
 
-    text = slot + XBOX360_SETTINGS_TAG_SIZE;
     for (end = 0; end < XBOX360_SETTINGS_TEXT_SIZE && text[end] != '\0'; end++)
         ;
     if (end == XBOX360_SETTINGS_TEXT_SIZE)
@@ -93,34 +79,26 @@ xbox360_settings_parse(const char *slot, unsigned int len, char *boot_args, unsi
         for (i = start; i < end && text[i] != '\n'; i++)
             ;
         /* text[start..i) is one line */
-        for (eq = start; eq < i && settings_name_char(text[eq]); eq++)
+        for (eq = start; eq < i && settings_in(name_chars, text[eq]); eq++)
             ;
         if (eq == start || eq == i || text[eq] != '=' || eq - start > 31)
             return XBOX360_SETTINGS_LINE;
-        if (!settings_same(text + start, eq - start, "boot-args"))
+        if (eq - start != 9 || memcmp(text + start, "boot-args", 9) != 0)
             return XBOX360_SETTINGS_NAME;
-        if (have_args)
+        if (value_len)
             return XBOX360_SETTINGS_TWICE;
-        have_args = 1;
-
-        vlen = i - (eq + 1);
-        if (vlen == 0 || vlen > XBOX360_SETTINGS_ARGS_MAX)
-            return XBOX360_SETTINGS_VALUE;
-        if (text[eq + 1] == ' ' || text[i - 1] == ' ')
-            return XBOX360_SETTINGS_VALUE;
-        for (start = eq + 1; start < i; start++) {
-            if (!settings_args_char(text[start]))
-                return XBOX360_SETTINGS_VALUE;
-            if (text[start] == ' ' && text[start - 1] == ' ')
-                return XBOX360_SETTINGS_VALUE;
-        }
         value = eq + 1;
-        value_len = vlen;
+        value_len = i - value;
+        if (value_len == 0 || value_len > XBOX360_SETTINGS_ARGS_MAX ||
+            text[value] == ' ' || text[i - 1] == ' ')
+            return XBOX360_SETTINGS_VALUE;
+        for (eq = value; eq < i; eq++)
+            if (!settings_in(args_chars, text[eq]) || (text[eq] == ' ' && text[eq - 1] == ' '))
+                return XBOX360_SETTINGS_VALUE;
     }
     /* Copied only now, so that a slot refused in a later line leaves
      * boot_args empty. */
-    for (i = 0; i < value_len; i++)
-        boot_args[i] = text[value + i];
+    memcpy(boot_args, text + value, value_len);
     boot_args[value_len] = '\0';
     return XBOX360_SETTINGS_SET;
 }
@@ -128,29 +106,25 @@ xbox360_settings_parse(const char *slot, unsigned int len, char *boot_args, unsi
 const char *
 xbox360_settings_reason(int result)
 {
-    switch (result) {
-    case XBOX360_SETTINGS_EMPTY:    return "empty";
-    case XBOX360_SETTINGS_SET:      return "accepted";
-    case XBOX360_SETTINGS_BAD_TAG:  return "no tag";
-    case XBOX360_SETTINGS_NO_END:   return "text without end";
-    case XBOX360_SETTINGS_TAIL:     return "bytes after the end";
-    case XBOX360_SETTINGS_BYTE:     return "a byte not allowed";
-    case XBOX360_SETTINGS_LINE:     return "a line without name=value";
-    case XBOX360_SETTINGS_NAME:     return "a name not known";
-    case XBOX360_SETTINGS_TWICE:    return "a name given twice";
-    case XBOX360_SETTINGS_VALUE:    return "a value not allowed";
-    }
-    return "unknown";
+    static const char *const reasons[] = {
+        "a value not allowed", "a name given twice", "a name not known",
+        "a line without name=value", "a byte not allowed", "bytes after the end",
+        "text without end", "no tag", "empty", "accepted",
+    };
+
+    if (result < XBOX360_SETTINGS_VALUE || result > XBOX360_SETTINGS_SET)
+        return "unknown";
+    return reasons[result - XBOX360_SETTINGS_VALUE];
 }
 
 void
 xbox360_settings_apply(void)
 {
-    static int done;
+    static int done SETTINGS_DATA;
     const volatile char *src = (const volatile char *)&xbox360_settings_slot;
     char slot[XBOX360_SETTINGS_SLOT_SIZE];
     char args[XBOX360_SETTINGS_ARGS_SIZE];
-    char record[XBOX360_SETTINGS_ARGS_SIZE + 48];
+    char record[XBOX360_SETTINGS_ARGS_SIZE + 32];
     phandle_t options, chosen;
     char *typed;
     int typed_len = 0;
@@ -169,31 +143,18 @@ xbox360_settings_apply(void)
 
     if (result != XBOX360_SETTINGS_SET) {
         snprintf(record, sizeof(record), "ignored: %s", xbox360_settings_reason(result));
-        printk("Settings in this file ignored (%s): no boot-args\n",
-               xbox360_settings_reason(result));
+    } else if (!(options = find_dev("/options"))) {
+        snprintf(record, sizeof(record), "ignored: no /options");
+    } else if ((typed = get_property(options, "boot-args", &typed_len)) && typed_len > 0 && typed[0]) {
+        /* A value typed at the prompt before "mac-boot" wins. */
+        snprintf(record, sizeof(record), "kept the prompt's boot-args");
     } else {
-        options = find_dev("/options");
-        typed = options ? get_property(options, "boot-args", &typed_len) : NULL;
-        if (!options) {
-            snprintf(record, sizeof(record), "ignored: no /options");
-            printk("Settings: no /options, boot-args not set\n");
-        } else if (typed && typed_len > 0 && typed[0] != '\0') {
-            /* A value typed at the prompt before "mac-boot" wins. */
-            snprintf(record, sizeof(record), "kept the prompt's boot-args");
-            printk("Settings: boot-args typed at the prompt kept\n");
-        } else {
-            for (i = 0; args[i] != '\0'; i++)
-                ;
-            set_property(options, "boot-args", args, i + 1);
-            snprintf(record, sizeof(record), "boot-args %s", args);
-            printk("Settings: boot-args \"%s\"\n", args);
-        }
+        set_property(options, "boot-args", args, strlen(args) + 1);
+        snprintf(record, sizeof(record), "boot-args %s", args);
     }
+    printk("Settings: %s\n", record);
 
     chosen = find_dev("/chosen");
-    if (chosen) {
-        for (i = 0; record[i] != '\0'; i++)
-            ;
-        set_property(chosen, "xbox360-settings", record, i + 1);
-    }
+    if (chosen)
+        set_property(chosen, "xbox360-settings", record, strlen(record) + 1);
 }

@@ -300,7 +300,7 @@ def test_apply(exe):
 
     out = run_apply(exe, slot_with(b"boot-args=-v osx360test=1"))
     want = ("find_dev /options\nget_property 1 boot-args\nset_property 1 boot-args [-v osx360test=1]\n"
-            "printk Settings: boot-args \"-v osx360test=1\"\nfind_dev /chosen\n"
+            "printk Settings: boot-args -v osx360test=1\nfind_dev /chosen\n"
             "set_property 2 xbox360-settings [boot-args -v osx360test=1]\nfirst 6\nsecond 6\n")
     check(out == want, "apply, boot-args: /options set, /chosen records it, once: %r" % out)
 
