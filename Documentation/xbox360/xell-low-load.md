@@ -268,7 +268,43 @@ Built on the owner's PC in the workflow's image (`powerpc-linux-gnu-gcc`
 - the low-load copy loads at `0x02800000`; set back to `0x07E00000` it
   equals the file as built.
 
-**Not tested on the console yet.**
+### Test on the console (2026-12-06, 08:57 to 09:34)
+
+Xbox 360 Slim, Mac OS X 10.4.11, the `gpudev` profile's drivers (mkext
+`XGDV.MKE`), one processor, cache boots. The criteria were written before
+the first start; criteria and record are in
+`osx360/session-baseline/2026-12-06-eject-fix/`.
+
+| Start | Route | `xbox360-trace` | Result |
+| --- | --- | --- | --- |
+| F1 | eject button | `htab 4092 0 12270 0 ack 3 74 14 0 ic 0 0 0 3 faults 0 evict 0 grp 3 f0000:0 ea001:1 1f00e:2 over none` | booted, desktop; check sheet 0 failures |
+| F2 | eject button | `htab 4089 0 12268 0`, the rest as F1 | booted, desktop |
+| F3 | eject button, after 30 s without mains power | `htab 4072 0 12218 0`, the rest as F1 | booted, desktop |
+| F4 | eject button | `htab 4084 0 12253 0`, the rest as F1 | booted, desktop |
+| A1 | XeLL from Aurora | `htab 446 0 3635 0 ack 4 78 14 0`, the rest as F1 | booted, desktop; check sheet 0 failures |
+
+- On each eject start the upper 192 KiB arrived full (12218 to 12270 of
+  12288 entries with the valid bit), the condition under which the stop
+  occurred. After the clear the controller's group was empty (`ic 0 0`),
+  its entry went to slot 0 and was there before the interrupt loop, no
+  entry was written over another one (`evict 0`), no fault.
+- `vm_page_bootstrap: 64697 free pages` on all five, the profile's number
+  for a cache boot. Health check passed on F1 and A1 (SSH, WindowServer,
+  Finder, Dock, an 8 MiB Ethernet round trip, audio).
+- The area arrives full even after thirty seconds without mains power
+  (F3): the leftovers are written during the start itself.
+- Against the device tree of a boot of the earlier firmware: the property
+  `xbox360-trace` is new, the 54 handles are lower by 4 (the build date's
+  text is one character shorter), and 13 kernel objects lie 128 bytes lower
+  ("Power Management private data" in `ioreg`), which goes with the extra
+  property. Nothing else in 1515 lines.
+
+Not shown by this test: the fault path's repair in this build (it did not
+run; the same lines answered one fault in trace build 4), other driver
+profiles, six processors.
+
+One switch-on between F2 and F3 went to the Aurora dashboard and never
+reached XeLL; cause not known, not the firmware's.
 
 ### Not changed
 
