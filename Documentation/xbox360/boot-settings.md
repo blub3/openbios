@@ -156,3 +156,113 @@ follow a passed console test of C.
 **B only after reading XeLL's `kboot.conf` code** (section 5). If XeLL does
 pass the text, B is the only way in which one firmware file serves every
 case, but its failure touches every entry in `kboot.conf`.
+
+## 3. The candidate (way C)
+
+**The slot.** `arch/ppc/xbox360/settings.c` holds 256 bytes: the tag
+`OSX360-SETTINGS` and its zero (16 bytes), then 240 bytes of text, zero as
+built. It is in a section of its own, `.data.xbox360_settings`, which the
+link script places after every `.data`: after the Forth dictionary and the
+rest of the firmware's data, so it moves none of them. The apply step's
+once-only flag is there too, so `.bss` and the heap (`_end`) do not move
+either. A first version was linked by its place in the archive and took
+1584 bytes of code; built beside `bcbf8fd` it moved the dictionary by 256
+bytes and everything after `.text` by `0x1000`. The present one (1116
+bytes) leaves the layout as it was (section 4).
+
+**The text.** Lines `name=value`, separated by a newline; the last may end
+in one. The only name is `boot-args`. Its value: 1 to 127 characters from
+`A-Z a-z 0-9` and ` -_=.,:/`, no space at either end, no two spaces
+together. Anything else refuses the whole slot: an empty line, a line
+without `=`, a name not known or given twice, a byte outside printable
+ASCII (a carriage return, a tab, UTF-8), a text without its zero, or a
+byte that is not zero after it. A refused slot sets nothing.
+
+**The tool.** `utils/xbox360-settings.py set SOURCE OUTPUT
+--boot-args="VALUE"` copies a firmware file (as built, low-load, or a
+profile copy) and writes `boot-args=VALUE` into its slot. It refuses what
+the firmware would refuse, a source whose slot is not empty, a file with no
+slot or two, and an output that exists. `show FILE` prints the text and
+what the firmware will do with it.
+
+**At start.** The platform boot function (`boot` in `main.c`, run by the
+`boot` word just before BootX is loaded) calls `xbox360_settings_apply`
+once. It reads the slot, checks it with the same rules, and:
+
+| The slot | What it does |
+| --- | --- |
+| empty (as built) | nothing: no lookup, no property, no line on the screen |
+| accepted, `/options` `boot-args` empty | sets `/options` `boot-args` to the value; screen line `Settings: boot-args VALUE`; `/chosen` `xbox360-settings` = `boot-args VALUE` |
+| accepted, but a value was typed at the prompt before `mac-boot` | keeps the typed value; `/chosen` `xbox360-settings` = `kept the prompt's boot-args` |
+| refused | sets no `boot-args`; screen line and `/chosen` `xbox360-settings` = `ignored: REASON` |
+
+`/options` `boot-args` is where the firmware's BootX patch reads `-v` and
+`-s` (`macosx/bootx.c`) and where BootX takes the kernel's command line from
+[recollection, section 5]. `$setenv` does the same with the property
+(`forth/admin/nvram.fs`, lines 171 to 186); the apply step sets the
+property directly, so no Forth word can abort it.
+
+**Not changed:** the stick's default (`GDVFIX.ELF`, built from `bcbf8fd`,
+has no slot), the driver archives, `kboot.conf`, and every firmware path
+when the slot is empty.
+
+**Base.** Cut from `codex/usb2-ssd-boot` (`bcbf8fd`), not from the compare
+fix (`claude/hash-page-compare`): the two change different files and are
+tested apart. Merged together, the workflow file has two added lines next
+to each other (one merge conflict to resolve by keeping both), and `.text`
+then ends 116 bytes before its page.
+
+## 4. Checks on the host
+
+`tests/xbox360-settings-test.py` compiles `settings.c` for the host as it
+is, with stand-ins for `find_dev`, `get_property`, `set_property` and
+`printk`, under `-Wall -Wextra -Werror` and the address and undefined
+behaviour sanitizers:
+
+- 51 fixed slots with their expected result (accepted values, every kind of
+  refusal, each of the 16 tag bytes changed); the C parser and the tool
+  agree on all;
+- 20000 random slots (seed `20261206`): C and the tool agree on every one;
+  every accepted value keeps the rules; a refused slot leaves the value
+  empty. It found two faults in the first version: the parser kept the
+  first line's value when a later line was refused, and the tool read
+  `--boot-args -v` as an option (now `--boot-args=-v`);
+- the apply step: an empty slot makes no call at all; an accepted slot sets
+  `/options` and `/chosen` once (a second call does nothing); a typed value
+  is kept; a refused slot, a damaged tag and a missing `/options` set no
+  `boot-args` and record why;
+- the tool on a made-up ELF: only the text area changes; it refuses a set
+  slot, two slots, no slot, a file that is not a PowerPC ELF, an existing
+  output, and ten values;
+- with a built firmware file as argument: one slot, empty; a copy with
+  `boot-args` differs from it only in the text area.
+
+The workflow runs it without and with the release build.
+
+**The build** (`osx360/firmware-builds/settings-30960e7-local/README.md`):
+built in the workflow's image beside `bcbf8fd`; 105 of 106 objects
+identical, `main.o` changed, `settings.o` new; the dictionary file and all
+other libraries identical. In the firmware file the dictionary
+(`0x07E500AC`, 393216 bytes) is byte for byte the base's, `.bss` and `_end`
+are the base's, and every section starts where it did. Moved: code after
+`main.o` and after `settings.o`, read-only data after `settings.o`'s, and
+the 60 bytes of small data after `.data` (`__context` and 15 others), each
+by a fixed amount; two words of the vector code refer to two of them. None
+of these addresses is in the device tree [read: the properties of the
+captures are node handles, heap handles and copied values]. The local build
+of `bcbf8fd` equals the tested `GDVFIX.ELF` firmware but for 6 date bytes.
+
+## 5. Not known, and the pages that would answer it
+
+| Question | Matters for | Page (not read; no web reading at present) |
+| --- | --- | --- |
+| Does BootX copy `/options` `boot-args` into `boot_args.CommandLine`, and what does it add? | that the slot reaches the kernel at all; the console test answers it too | Apple's BootX source for 10.4.x: `bootx.tproj/sl.subproj/main.c` (apple-oss-distributions/BootX) |
+| How does Tiger's `PE_parse_boot_arg` treat `name` without `=`? | how drivers' switches must be written (`xe_pmapstats=1` or `xe_pmapstats`) | xnu-792 `pexpert/gen/bootargs.c` |
+| Is there `sysctl kern.bootargs` on Tiger? | the console test's reading of the command line | xnu-792 `bsd/kern/kern_sysctl.c`; or a look on the console: `sysctl kern.bootargs` |
+| Does `IODTNVRAM` keep the firmware's `/options` without an NVRAM controller (`nvram boot-args`)? | FW-3 later; another reading of the value | xnu-792 `iokit/Kernel/IONVRAM.cpp` |
+| Does XeLL pass the text after an ELF's path in `kboot.conf` into its argument block, and where are the strings? | way B | libxenon `drivers/elf/elf.c` (`elf_setArgcArgv`), XeLL-Reloaded's `kboot` parser |
+
+## 6. Console test
+
+Not run. The criteria, written before any start:
+`osx360/session-baseline/2026-12-06-boot-settings/criteria.md`.
