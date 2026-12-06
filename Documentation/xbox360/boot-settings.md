@@ -5,10 +5,10 @@ State: 2026-12-06. Branch `claude/boot-settings`, cut from
 host lane: nothing was run on the console for it.
 
 Marks: **[read]** in the source named (this repository at `bcbf8fd`, or
-`osx360-drivers` at `origin/main` `94e63e8`); **[record]** measured on the
-console, file named (under `osx360/session-baseline/` unless said);
-**[recollection]** from a source the project has not read for this note
-(the pages are listed in section 5); **[guess]** none of these.
+`osx360-drivers` at `origin/main` `94e63e8`); **[read, web]** in a public
+source read on 2026-12-06 (the pages are listed in section 5);
+**[record]** measured on the console, file named (under
+`osx360/session-baseline/` unless said); **[guess]** none of these.
 
 ## 1. What happens today
 
@@ -48,10 +48,10 @@ driver archive from the stick into memory and fixes the memory banks
 
 | Setting | Who reads it | What happens on this machine |
 | --- | --- | --- |
-| `boot-device` | `arch_of_init` (`init.c`, lines 857 to 880): if it is `disk`, writes the `tbxi` search list into the property | Not used by the autoboot, which names the disk and the file itself (`mac-boot`) [read]. BootX finds its disk from `/chosen` `bootpath` [recollection]; the capture shows `bootpath` and `rootpath` on `usb@4,1/disk@2:10` [record: `2026-12-06-eject-fix/sheet-F1-GDVFIX-eject/devicetree-full.txt`, lines 329 and 335] |
-| `boot-file` | the `boot` word copies it into `/chosen` `bootargs` (`forth/admin/userboot.fs`, lines 6 to 11) [read] | `"bootargs" = <00>`: empty [record: the same capture, line 339] |
-| `boot-args` | the firmware itself: `bootx_check_verbose_bootargs` (`macosx/bootx.c`, lines 21 to 68) patches BootX into its verbose mode when the value holds `-v` or `-s` [read]. BootX: reads `/options` `boot-args` and copies it into `boot_args.CommandLine`, adding flags for held keys [recollection]. The firmware's own patch was written on that premise | Empty on every start: nothing sets it [read]. So the kernel's command line is empty [guess: no record shows it] |
-| the kernel's command line | `boot_args.CommandLine`, 256 bytes with the end zero (`macosx/boot_args.h`, line 66) [read]; `PE_boot_args` and `PE_parse_boot_arg` (`MacPPCKernelSDK` `pexpert/pexpert.h`, lines 243 to 252) [read] | See the drivers below |
+| `boot-device` | `arch_of_init` (`init.c`, lines 857 to 880): if it is `disk`, writes the `tbxi` search list into the property | Not used by the autoboot, which names the disk and the file itself (`mac-boot`) [read]. BootX takes the kernel from the boot device when `/chosen` `bootargs` is empty (`GetBootPaths`) [read, web: BootX-81]; the capture shows `bootpath` and `rootpath` on `usb@4,1/disk@2:10` [record: `2026-12-06-eject-fix/sheet-F1-GDVFIX-eject/devicetree-full.txt`, lines 329 and 335] |
+| `boot-file` | the `boot` word copies it into `/chosen` `bootargs` (`forth/admin/userboot.fs`, lines 6 to 11) [read]. BootX reads `/chosen` `bootargs` as the **kernel's file** if it is not empty (`GetBootPaths`) [read, web: BootX-81] | `"bootargs" = <00>`: empty [record: the same capture, line 339], so BootX takes the kernel from the boot device. Never put arguments there |
+| `boot-args` | the firmware itself: `bootx_check_verbose_bootargs` (`macosx/bootx.c`, lines 21 to 68) patches BootX into its verbose mode when the value holds `-v` or `-s` [read]. BootX (`SetUpBootArgs`): reads `/options` `boot-args`, at most 239 bytes (`char ofBootArgs[240]`), and builds the kernel's line as `sprintf(args->CommandLine, "%s%s", keyStr, ofBootArgs)`: the text unchanged, after `-s`, `-v`, `-x` for keys held at start (Command-S, Command-V, Shift) [read, web: BootX-81] | Empty on every start: nothing sets it [read]. So the kernel's command line is empty unless a key is held [inference from both; no record shows it] |
+| the kernel's command line | `boot_args.CommandLine`, 256 bytes with the end zero (`macosx/boot_args.h`, line 66) [read]; `PE_boot_args` and `PE_parse_boot_arg` (`MacPPCKernelSDK` `pexpert/pexpert.h`, lines 243 to 252) [read]. `PE_parse_boot_arg` finds `-name` (a flag) and `name=value`; **a bare word without `-` or `=` is skipped** [read, web: xnu-792.25.20 `pexpert/gen/bootargs.c`]. There is no `kern.bootargs` in Tiger's `kern_sysctl.c` [read, web] | See the drivers below |
 
 ### The drivers already read the command line
 
@@ -84,20 +84,29 @@ The node is an `IODTNVRAM` [record: the same capture, line 11]. `ioreg -l`
 stops there with "can't obtain properties" [record:
 `osx360-drivers/docs/platform-log.md`, line 669]. The console has no NVRAM
 controller [record: `platform-log.md` line 36,
-`docs/gpu-panic-and-interrupts.md` line 13]. Whether Tiger's `IODTNVRAM`
-keeps the firmware's `/options` properties without a controller, so that
-`nvram boot-args` would show them, is not known [recollection says it copies
-them; not read].
+`docs/gpu-panic-and-interrupts.md` line 13]. Without a controller Tiger's
+`IODTNVRAM` never builds its dictionary: `initOFVariables` runs only from
+`registerNVRAMController`, and `getProperty`, `setProperty` and
+`serializeProperties` return at once when the dictionary is missing [read,
+web: xnu-792.25.20 `iokit/Kernel/IONVRAM.cpp`]. So `nvram boot-args` shows
+nothing of the firmware's `/options`, and `ioreg -l` stopping there fits
+`serializeProperties` failing [inference].
 
 ### XeLL's argument block
 
-XeLL writes libxenon's `struct __argv` (magic `_arg`, a pointer to the
-command line, its length, `argc`, `argv`, the end) at `e_entry + 8` of the
-file it starts [read by the project earlier and modelled in
-`tests/xbox360-xell-load-test.py`, lines 54 and 158 to 161]. The firmware
-has `nop; b 1b` and padding there (`start.S`, lines 103 to 107), copies the
-block along with its image, and never reads it [read]. Whether XeLL puts
-anything from `kboot.conf` into it for an ELF entry is not known [not read].
+XeLL writes libxenon's `struct __argv` at `e_entry + 8` of the file it
+starts [read by the project earlier and modelled in
+`tests/xbox360-xell-load-test.py`, lines 54 and 158 to 161]; the strings
+stay at `0x93FC0000` (`ELF_ARGV_BEGIN`) [read, web: libxenon `elf.c`]. For
+an ELF from `kboot.conf` the only argument is the file's name
+(`try_load_file`). The text after the file's path in a `kboot.conf` entry
+goes elsewhere: `kernel_build_cmdline` makes it `bootargs` in `/chosen` of
+the flattened device tree that XeLL hands to the ELF
+(`elf_runWithDeviceTree`) [read, web: XeLL-Reloaded `master`
+`source/lv2/kboot/kbootconf.c`, `source/lv2/file.c`; libxenon `elf.c`].
+The firmware has `nop; b 1b` and padding at `e_entry + 8` (`start.S`,
+lines 103 to 107), copies the block along with its image, and reads neither
+the block nor XeLL's device tree [read].
 
 ### Where the chain drops the command line
 
@@ -115,8 +124,8 @@ firmware's prompt (`xbox360.fs`, lines 105 to 122; `nvram.fs`, line 188)
 | --- | --- |
 | The NVRAM is zero at every start, `boot-args` empty, nothing sets it | read |
 | `/chosen` `bootargs` empty | record |
-| BootX copies `boot-args` into the kernel's command line | recollection |
-| The kernel's command line is empty today | guess (not looked at) |
+| BootX copies `boot-args` unchanged into the kernel's command line | read, web (BootX-81; the console's BootX version not read) |
+| The kernel's command line is empty today | inference (not looked at; no `kern.bootargs` on Tiger) |
 | The drivers already parse the command line (`-xe<name>dbg`, three platform switches) | read |
 | `PE_parse_boot_arg` already imported by `XenonPlatform` | read in the source, not in the built archive |
 | `/options` is an `IODTNVRAM` that `ioreg -l` cannot read | record |
@@ -130,7 +139,7 @@ exactly today's boot, and the stick's default (`GDVFIX.ELF`, built from
 | Way | What it needs | What can go wrong | A change of a setting costs |
 | --- | --- | --- | --- |
 | **A. A text file on the stick, read at every start** | A file read before `boot` (the firmware reads the driver archive from the stick the same way, `macosx.c` lines 140 to 186, but only at `quiesce`); a parser | A file left from a test changes every later boot, the default's too, unless the default firmware does not read it. One file for all threads: whose is it. A read that fails or hangs on the stick before the boot. A file half written by Tiger (the stick is mounted there) or by the PC. A wrong value from a typo is applied at once | Editing a text file on the stick (still a stick change, by the holder) |
-| **B. A line in `kboot.conf`** | XeLL putting the text after the ELF's path into its argument block, and its strings at an address the firmware can read before it reuses the memory. Both not read; the XeLL in the flash and the one Aurora starts are of different ages (`Documentation/xbox360/xell-low-load.md`) | `kboot.conf` is the one file every start depends on: a line XeLL's parser does not take could break the menu for all entries. Quoting and spaces in XeLL's parser not known | A new entry in `kboot.conf` (stick change) |
+| **B. A line in `kboot.conf`** | The firmware reading `/chosen` `bootargs` from the flattened device tree XeLL hands over: XeLL-Reloaded's `master` puts the text after the ELF's path there [read, web]. Not read: where that tree lies and whether its address is passed in a register; whether the XeLL in the flash (older, `Documentation/xbox360/xell-low-load.md`) does the same; whether the tree survives until the firmware reads it (the firmware's heap starts at `0x07EDE000`) | `kboot.conf` is the one file every start depends on: a line XeLL's parser does not take could break the menu for all entries. The parser takes out `root=` and `initrd=` and joins the rest with single spaces | A new entry in `kboot.conf` (stick change) |
 | **C. Bytes in the firmware file, set by a tool** | A fixed slot in the file's data, found by a tag, written by a tool on the PC as the archive name is today (`firmware-builds/tools/xbox360-profile-elf.py`); the same rules checked by the tool and at start | A slot the tool did not check (a hand-edited file): the start checks it again and ignores it. One more firmware copy per combination of settings | A new copy of the firmware file (seconds, on the PC) and its `kboot.conf` entry (stick change) |
 | C2. A whole NVRAM image in the file (the standard path: `nvram-load-configs`) | The 2048 bytes moved from `.bss` to the file, a CHRP partition with checksums written by a tool | `nvram-load-configs` takes any name (`nvram.fs` line 243, "no len checking"; unknown names become new settings), so an image could set `boot-command` or `auto-boot?` and stop the autoboot | As C |
 
@@ -153,9 +162,11 @@ that names one ever reads a file, and the stick's default never does. That
 needs the read before `boot` and a decision on who owns the file; it should
 follow a passed console test of C.
 
-**B only after reading XeLL's `kboot.conf` code** (section 5). If XeLL does
-pass the text, B is the only way in which one firmware file serves every
-case, but its failure touches every entry in `kboot.conf`.
+**B later, if one firmware file for every case is wanted.** XeLL-Reloaded
+does pass the text (as `/chosen` `bootargs` of its device tree), so B is
+the only way in which one firmware file serves every case; it needs the
+open points in its row read first, and its failure touches every entry in
+`kboot.conf`.
 
 ## 3. The candidate (way C)
 
@@ -198,7 +209,7 @@ once. It reads the slot, checks it with the same rules, and:
 
 `/options` `boot-args` is where the firmware's BootX patch reads `-v` and
 `-s` (`macosx/bootx.c`) and where BootX takes the kernel's command line from
-[recollection, section 5]. `$setenv` does the same with the property
+(`SetUpBootArgs`, unchanged, at most 239 bytes) [read, web: BootX-81; section 5]. `$setenv` does the same with the property
 (`forth/admin/nvram.fs`, lines 171 to 186); the apply step sets the
 property directly, so no Forth word can abort it.
 
@@ -255,15 +266,30 @@ every value inside the firmware's image is a node handle in the dictionary
 (31 values), the others lie above `_end`, in the heap]. The local build
 of `bcbf8fd` equals the tested `GDVFIX.ELF` firmware but for 6 date bytes.
 
-## 5. Not known, and the pages that would answer it
+## 5. What was read on the web, and what is still not known
 
-| Question | Matters for | Page (not read; no web reading at present) |
+Read on 2026-12-06 (the owner's "Yes, same terms", 12:24), no file saved:
+
+- `https://github.com/apple-oss-distributions/BootX/tags` (newest tag
+  BootX-81, 2007) and `bootx.tproj/sl.subproj/main.c` at `BootX-81` and on
+  `main` (raw.githubusercontent.com; the last fifth of the file was not read
+  word for word, the parts quoted above were);
+- `https://github.com/apple-oss-distributions/xnu/tags`, and at tag
+  `xnu-792.25.20` (raw.githubusercontent.com): `pexpert/gen/bootargs.c`,
+  `bsd/kern/kern_sysctl.c`, `pexpert/ppc/pe_init.c`,
+  `iokit/Kernel/IONVRAM.cpp`;
+- `https://raw.githubusercontent.com/Free60Project/libxenon/master/libxenon/drivers/elf/elf.c`;
+- XeLL-Reloaded on GitHub (`Free60Project/xell-reloaded`, `master`): the
+  folder lists of `source`, `source/lv1`, `source/lv2`, `source/lv2/kboot`,
+  and `source/lv2/kboot/kbootconf.c`, `source/lv2/file.c`.
+
+Still not known:
+
+| Question | Matters for | How to answer |
 | --- | --- | --- |
-| Does BootX copy `/options` `boot-args` into `boot_args.CommandLine`, and what does it add? | that the slot reaches the kernel at all; the console test answers it too | Apple's BootX source for 10.4.x: `bootx.tproj/sl.subproj/main.c` (apple-oss-distributions/BootX) |
-| How does Tiger's `PE_parse_boot_arg` treat `name` without `=`? | how drivers' switches must be written (`xe_pmapstats=1` or `xe_pmapstats`) | xnu-792 `pexpert/gen/bootargs.c` |
-| Is there `sysctl kern.bootargs` on Tiger? | the console test's reading of the command line | xnu-792 `bsd/kern/kern_sysctl.c`; or a look on the console: `sysctl kern.bootargs` |
-| Does `IODTNVRAM` keep the firmware's `/options` without an NVRAM controller (`nvram boot-args`)? | FW-3 later; another reading of the value | xnu-792 `iokit/Kernel/IONVRAM.cpp` |
-| Does XeLL pass the text after an ELF's path in `kboot.conf` into its argument block, and where are the strings? | way B | libxenon `drivers/elf/elf.c` (`elf_setArgcArgv`), XeLL-Reloaded's `kboot` parser |
+| Which BootX the console runs (10.4.11's) | that BootX-81's reading applies | the console test (P8), or the BootX file's version string on the SSD |
+| What `PE_boot_args` returns (not in `pe_init.c` or `bootargs.c`) | nothing for the test: the drivers' calls are the proof | another xnu file |
+| Where XeLL's device tree lies, whether its address is in a register, and what the XeLL in the flash does | way B | libxenon `elf.c` (`ELF_DEVTREE_START`, `elf_runWithDeviceTree`) read whole; the flash XeLL's version |
 
 ## 6. Console test
 
