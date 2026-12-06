@@ -169,16 +169,111 @@ code booted from it once (start 3) and stopped once (start B).
 Between the last line on the screen and the missing one the firmware polls
 the USB devices once more, clears 16 registers at `0xEA000010`, acknowledges
 interrupts in a loop without a time limit, and finishes its start-up, all
-without a message. Which step it was is not known. Branch
-`claude/xell-low-load-trace` adds a line after each step.
+without a message. Which step it was, and why, was found on 2026-12-06
+with trace builds: the next section.
 
-## Seen on the way, not changed
+## The eject start's stop and its fix (2026-12-06)
 
-`setup_mmu` in `arch/ppc/xbox360/ofmem.c` clears `HASH_SIZE` = 64 KiB at
-`0x08000000`, but with a table size field of 0 in SDR1 the processor and
-`hash_page` use 256 KiB (`0x08000000`-`0x0803FFFF`). The other 192 KiB hold
-what the loader left there: a copy of the firmware file with the sections
-loader, the start of the staging buffer with the newer ones. A leftover word
-would have to look like a valid entry for an address in use to do harm, and
-starts through the sections loader have worked with this for months. It is
-recorded here because the leftover contents differ between loaders.
+### Cause
+
+Found on the console with four trace builds (branches
+`claude/xell-low-load-trace`, `-trace-ic`, `-trace-group`; the starts and
+their numbers are in this file on `claude/xell-low-load-trace-group`,
+section "Result on the console").
+
+1. `setup_mmu` in `arch/ppc/xbox360/ofmem.c` cleared `HASH_SIZE` = 64 KiB at
+   `0x08000000`. With a table size field of 0 in SDR1 the processor and
+   `hash_page` use 256 KiB (`0x08000000`-`0x0803FFFF`).
+2. After a start by the XeLL in the flash the 256 KiB arrive almost or
+   wholly full of words with the valid bit (16069 to 16384 of 16384
+   entries, four starts). After a start through Aurora it is about 4000.
+3. `setup_mmu` writes the interrupt controller's page into the table once,
+   by hand. Its group of eight entries lies in the part that was not
+   cleared. With the group full, `hash_page` writes each new entry over
+   another one. Two more pages go into the same group before the controller
+   is first used (`0xEA001000`, the SMC's registers, and `0x1F00E000`,
+   screen memory). On one start the second took the controller's slot.
+4. The page fault that follows could not put the entry back: no translation
+   list knows the page, and the controller's physical address
+   (`0x0000020000050000`) does not fit `phys_addr_t`. The fault path mapped
+   the page onto itself, physical `0xF0000000`, and the read never came
+   back. A trace build stopped at this read, and a build that took the
+   entry out on purpose stopped there too. It explains the stop after "OHCI
+   port 5 initial status" (start B above), which was not traced itself.
+
+Whether a start is hit depends on how many entries were written over before
+the two later pages, and that on the leftovers. Of six eject starts of the
+low-load firmware so far, two stopped (start B and a trace build), one was
+hit and went on only because its build answered the fault, and three booted
+without being hit (start 3 above and two trace builds).
+
+An earlier text of this section said a leftover would have to look like a
+valid entry for an address in use to do harm. That was wrong: a leftover
+does harm by taking a slot.
+
+### Fix (`claude/xell-low-load-fix`)
+
+- `setup_mmu` clears the whole table, `HASH_TABLE_BYTES` = 256 KiB. The area
+  lies inside the range the firmware claims for itself (up to
+  `0x08100000`).
+- `dsi_exception` knows the controller's page and writes its entry again.
+  In this form it answered one fault on the console, and Mac OS X booted
+  (trace build 4, start G1).
+
+Either change is enough for the case seen. Both are in: the first removes
+the cause, the second covers a group that fills up later by the firmware's
+own entries.
+
+The fix build keeps one thing from the trace builds, without screen output,
+test code or a loop limit: the property `xbox360-trace` in `/chosen`, so a
+start can be checked from Mac OS X:
+
+```
+ioreg -p IODeviceTree -w0 -n chosen | grep xbox360-trace
+htab A B C D ack N FIRST LAST 0 ic S V S2 V2 faults F evict E grp W page:slot... over P
+```
+
+| Field | Meaning |
+| --- | --- |
+| `htab A B C D` | the table area on arrival, before the clear: entries with the valid bit in the first 64 KiB, of those the ones shaped like this firmware's own, and the same two for the other 192 KiB |
+| `ack N FIRST LAST 0` | vectors read by the interrupt loop, the first and the last |
+| `ic S V S2 V2` | the controller's slot after `setup_mmu` and the valid entries of its group before; the slot before the interrupt loop (-1: gone) and the valid entries then |
+| `faults F` | page faults on the controller's page that were answered |
+| `evict E` | entries `hash_page` wrote over another one, up to the interrupt loop |
+| `grp W page:slot...` | writes into the controller's group, the first eight as page:slot |
+| `over P` | the page whose entry was written over the controller's, or `none` |
+
+Expected with the fix on every start, whatever `htab` reports: `ic 0 0 0
+V2` (the controller's entry is the first in an empty group and still
+there before the loop), `faults 0`, `over none`. In the one trace start
+where the group was empty on arrival (through Aurora), `grp` read
+`3 f0000:0 ea001:1 1f00e:2`.
+
+### Host check of the fix (commit `b0d742c`)
+
+Built on the owner's PC in the workflow's image (`powerpc-linux-gnu-gcc`
+12.2.0):
+
+- no compiler warning in `arch/ppc/xbox360`;
+- disassembly: `memset(0x08000000, 0, 0x40000)` in `setup_mmu`;
+  `dsi_exception` calls `hash_page(dar, 0x0000020000050000, 0x6a)` for page
+  `0xF0000000`;
+- against a build of the tested source (`b39068a`) made the same way: of
+  110 object files, 107 are byte-identical, `init.o` and `ofmem.o` differ,
+  `kernel.o` differs in one byte (the minute of the build time). Functions
+  whose size changed: `arch_of_init`, `dsi_exception`, `hash_page`,
+  `setup_mmu`; new: `xbox360_trace_ic_slot`;
+- the four host tests pass (`ehci-transfer`, `usb-keyboard-init`,
+  `ehci-handoff`, `xbox360-xell-load`);
+- the low-load copy loads at `0x02800000`; set back to `0x07E00000` it
+  equals the file as built.
+
+**Not tested on the console yet.**
+
+### Not changed
+
+`hash_page` looks for an existing entry of the same page before it takes a
+new slot, but the compare never matches (it compares `avpn` with the stored
+`avpn >> 7`), so a page that is mapped again gets a second entry. The
+firmware has worked with this so far, and a change there reaches every
+mapping; it is left for a change of its own.
