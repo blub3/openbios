@@ -16,7 +16,11 @@
 int gIsBootX = 0;
 
 //
-// Check boot args for -v or -s to enable BootX verbose mode.
+// Check boot args for -v or -s to enable BootX verbose mode. The rule is
+// BootX's own (SetUpBootArgs in BootX-81's main.c): an 's' or a 'v' counts
+// only after a '-' and before the next space.
+// So "-v", "-s" and "-xesmcdbg" count; "xe_pmapstats=1" and
+// "rd=/dev/disk1s3" do not.
 //
 static int
 bootx_check_verbose_bootargs(void)
@@ -47,15 +51,11 @@ bootx_check_verbose_bootargs(void)
                 continue;
             }
 
-            if (tc == 's') {
-                verbose = 1;
-                break;
-            } else if (tc == 'v') {
-                verbose = 1;
-                break;
-            }
-
             if (dash) {
+                if (tc == 's' || tc == 'v') {
+                    verbose = 1;
+                    break;
+                }
                 if (isspace(tc)) {
                     dash = 0;
                 }
