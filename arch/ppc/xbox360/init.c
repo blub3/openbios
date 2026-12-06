@@ -177,6 +177,76 @@ xbox360_smc_i2c(xbox360_smc_msg *msg)
     return 0;
 }
 
+/*
+ * A system controller query that is not an I2C message: its reply starts
+ * with the same command byte (osx360-drivers XenonSMC sorts replies by that
+ * byte). Other messages that arrive meanwhile are read and dropped, as in
+ * xbox360_smc_i2c. Returns 1 with the reply in msg, or 0.
+ */
+static int
+xbox360_smc_query(xbox360_smc_msg *msg)
+{
+    volatile unsigned int *send_status = (volatile unsigned int *)(XBOX360_SMC_BASE + 0x84);
+    volatile unsigned int *recv_status = (volatile unsigned int *)(XBOX360_SMC_BASE + 0x94);
+    volatile unsigned int *recv_data = (volatile unsigned int *)(XBOX360_SMC_BASE + 0x90);
+    unsigned char command = msg->data[0];
+    unsigned int ms;
+
+    for (ms = 0; ms < 100 && !(in_le32(send_status) & 4); ms++)
+        mdelay(1);
+    if (ms == 100)
+        return 0;
+    xbox360_smc_write_ready(msg);
+
+    for (ms = 0; ms < 100; ms++) {
+        if (in_le32(recv_status) & 4) {
+            out_le32(recv_status, 4);
+            for (unsigned int word = 0; word < 4; word++)
+                msg->data32[word] = in_be32(recv_data);
+            out_le32(recv_status, 0);
+            if (msg->data[0] == command)
+                return 1;
+        }
+        mdelay(1);
+    }
+    return 0;
+}
+
+/* The probe's answer when the inherited scanout is not the tested 720p. */
+static const char xbox360_scanout_untested[] =
+    "skipped: inherited scanout is not the tested 720p mode";
+
+/*
+ * For the property xbox360-avpack in /chosen, only when the inherited
+ * scanout was not the tested 720p: the AV pack byte as the system
+ * controller reports it (command 0x0f, read only), as libxenon reads it
+ * (libxenon/drivers/xenon_smc/xenon_smc.c, xenon_smc_read_avpack) and
+ * decodes it (xenon_smc.h: the multi-out connector in bits 2 to 4, the
+ * HDMI hot-plug line in bit 6, 0 when a screen is there; not valid on
+ * Xenon/ANA boards).
+ */
+static void __attribute__((noinline))
+xbox360_record_avpack(void)
+{
+    xbox360_smc_msg msg = { .data = { 0x0f } };
+    char result[80];
+    phandle_t chosen;
+
+    if (xbox360_smc_query(&msg)) {
+        unsigned int avpack = msg.data[1];
+        snprintf(result, sizeof(result),
+                 "avpack %02x: multi-out %u, HDMI hot plug %s (bit 6 = %u)",
+                 avpack, (avpack >> 2) & 7, (avpack & 0x40) ? "no" : "yes",
+                 (avpack >> 6) & 1);
+    } else {
+        snprintf(result, sizeof(result), "avpack: no reply from the system controller");
+    }
+    chosen = find_dev("/chosen");
+    if (chosen)
+        set_property(chosen, "xbox360-avpack", result, strlen(result) + 1);
+    printk("AV pack: %s\n", result);
+}
+
 static int
 xbox360_hdmi_write(uint8_t reg, uint8_t value)
 {
@@ -361,7 +431,7 @@ static const char *xbox360_try_1080p(void)
         (xbox360_gpu_read(0x6000) & 0x1fff) != 1649 ||
         (xbox360_gpu_read(0x6010) & 0x1fff) != 749 ||
         (xbox360_gpu_read(0x6528) & 1))
-        return "skipped: inherited scanout is not the tested 720p mode";
+        return xbox360_scanout_untested;
 
     if (!xbox360_ana_read(0, &control) || control != 0x2c1)
         return "skipped: HDMI transmitter not in the expected active state";
@@ -898,6 +968,10 @@ arch_of_init(void)
     if (native_hdmi.version)
         set_property(find_dev("/chosen"), XENON_NATIVE_HDMI_PROPERTY,
                      (char *)&native_hdmi, sizeof(native_hdmi));
+
+    /* After cpu_xenon_init, so that its waits last as written. */
+    if (mode_test == xbox360_scanout_untested)
+        xbox360_record_avpack();
 
     printk("Xenos inherited scanout: %s; using %ux%u\n", xbox360_scanout_info,
            xbox360_video_width, xbox360_video_height);

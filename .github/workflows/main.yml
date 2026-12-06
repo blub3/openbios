@@ -72,6 +72,7 @@ jobs:
 
       - name: Run host simulations
         run: |
+          python3 tests/xbox360-avpack-record-test.py
           python3 tests/ehci-transfer-test.py
           python3 tests/usb-keyboard-init-test.py
           python3 tests/ehci-handoff-test.py
