@@ -312,4 +312,5 @@ reached XeLL; cause not known, not the firmware's.
 new slot, but the compare never matches (it compares `avpn` with the stored
 `avpn >> 7`), so a page that is mapped again gets a second entry. The
 firmware has worked with this so far, and a change there reaches every
-mapping; it is left for a change of its own.
+mapping; it is left for a change of its own. That change is on
+`claude/hash-page-compare`: `Documentation/xbox360/hash-page-compare.md`.
