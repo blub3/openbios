@@ -23,7 +23,16 @@
 #define XBOX360_IC_PHYS             0x0000020000050000ULL
 #define XBOX360_IC_VIRT             0xF0000000
 
+/* Time base. XBOX360_TIMEBASE_FREQ is the firmware's own count: udelay
+ * (drivers/timer.c) waits timer_freq / 1000000 whole ticks per microsecond,
+ * and the client interface's "milliseconds" (methods.c) divides by it.
+ * XBOX360_TIMEBASE_DECLARED is what the device tree tells BootX and Tiger
+ * (/cpus/PowerPC,Xenon timebase-frequency). XBOX360_BUS_FREQ is the
+ * bus-frequency property, 4 x 50 MHz as declared since the first xbox360
+ * build. Documentation/xbox360/timebase.md. */
 #define XBOX360_TIMEBASE_FREQ       50000000
+#define XBOX360_TIMEBASE_DECLARED   XBOX360_TIMEBASE_FREQ
+#define XBOX360_BUS_FREQ            200000000
 #define XBOX360_CPU_FREQ            3200000000
 #define XBOX360_CPU_NAME            "PowerPC,Xenon"
 #define XBOX360_RAM_TYPE            "GDDR3"
