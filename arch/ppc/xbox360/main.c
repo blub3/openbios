@@ -26,6 +26,7 @@
 #include "libopenbios/ofmem.h"
 #include "libopenbios/initprogram.h"
 #include "context.h"
+#include "xbox360/settings.h"
 #define NO_QEMU_PROTOS
 
 //#define DEBUG_QEMU
@@ -48,5 +49,7 @@
 void
 boot( void )
 {
+    /* boot-args from the firmware file, before BootX reads /options */
+    xbox360_settings_apply();
     fword("update-chosen");
 }

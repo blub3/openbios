@@ -75,11 +75,13 @@ jobs:
           python3 tests/ehci-transfer-test.py
           python3 tests/usb-keyboard-init-test.py
           python3 tests/ehci-handoff-test.py
+          python3 tests/xbox360-settings-test.py
 
       - name: Load the firmware like XeLL and run its entry code
         run: |
           python3 tests/xbox360-xell-load-test.py build/release/obj-ppc/openbios-xbox360.elf
           python3 tests/xbox360-xell-load-test.py build/debug/obj-ppc/openbios-xbox360.elf
+          python3 tests/xbox360-settings-test.py build/release/obj-ppc/openbios-xbox360.elf
 
       - name: Make the low-load ELFs
         run: |
