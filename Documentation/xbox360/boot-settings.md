@@ -248,8 +248,11 @@ are the base's, and every section starts where it did. Moved: code after
 `main.o` and after `settings.o`, read-only data after `settings.o`'s, and
 the 60 bytes of small data after `.data` (`__context` and 15 others), each
 by a fixed amount; two words of the vector code refer to two of them. None
-of these addresses is in the device tree [read: the properties of the
-captures are node handles, heap handles and copied values]. The local build
+of these addresses is in the device tree that Tiger gets [record: in the
+capture of a `GDVFIX.ELF` start,
+`osx360/session-baseline/2026-12-06-eject-fix/sheet-F1-GDVFIX-eject/devicetree-full.txt`,
+every value inside the firmware's image is a node handle in the dictionary
+(31 values), the others lie above `_end`, in the heap]. The local build
 of `bcbf8fd` equals the tested `GDVFIX.ELF` firmware but for 6 date bytes.
 
 ## 5. Not known, and the pages that would answer it
