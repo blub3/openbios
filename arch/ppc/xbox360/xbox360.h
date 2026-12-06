@@ -37,6 +37,11 @@ extern unsigned int xbox360_video_height;
  * kind 0: entries with the valid bit, kind 1: of those, entries shaped like
  * the ones this firmware writes. */
 extern unsigned int xbox360_trace_htab[2][2];
+extern unsigned int xbox360_trace_evictions;
+extern unsigned int xbox360_trace_ic_faults;
+extern int xbox360_trace_ic_slot_at_setup;
+extern int xbox360_trace_ic_group_on_arrival;
+int xbox360_trace_ic_slot(int *valid);
 
 #include "kernel.h"
 

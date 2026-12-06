@@ -937,6 +937,19 @@ arch_of_init(void)
     }
     printk("Trace: registers at ea000010 cleared\n");
 
+    /* Trace build 3: is the interrupt controller's page still in the page
+     * table, just before its first use? "at setup": the slot setup_mmu's
+     * entry went to, and how many of the group's eight entries had the valid
+     * bit before it; "now": the same two just before the loop below. */
+    int ic_valid;
+    int ic_slot = xbox360_trace_ic_slot(&ic_valid);
+    unsigned int ic_evictions = xbox360_trace_evictions;
+
+    printk("Trace: interrupt controller page %s: slot %d at setup (%d of 8 valid before), slot %d now (%d valid), %u evictions\n",
+           ic_slot < 0 ? "GONE from the page table" : "in the page table",
+           xbox360_trace_ic_slot_at_setup, xbox360_trace_ic_group_on_arrival,
+           ic_slot, ic_valid, ic_evictions);
+
     // Ack all outstanding interrupts.
     // Trace build: the loop has a limit and reports what it read. Without
     // the limit it waits for ever, with no message, while a vector other
@@ -955,6 +968,8 @@ arch_of_init(void)
         printk("Trace: interrupt ack read %u vectors, first %x, last %x%s\n",
                ack_reads, (unsigned int)ack_first, (unsigned int)ack_last,
                ack_vector != 0x7C ? "; STILL PENDING, going on" : "");
+        printk("Trace: faults on the interrupt controller page, answered with its address: %u\n",
+               xbox360_trace_ic_faults);
 
         /* The same numbers for Mac OS X: a start that boots needs no photo.
          * "htab": the four page table counts in the order of the screen's
@@ -962,11 +977,14 @@ arch_of_init(void)
         {
             char trace_text[128];
 
-            snprintf(trace_text, sizeof(trace_text), "htab %u %u %u %u ack %u %x %x %d",
+            snprintf(trace_text, sizeof(trace_text),
+                     "htab %u %u %u %u ack %u %x %x %d ic %d %d %d %d faults %u evict %u",
                      xbox360_trace_htab[0][0], xbox360_trace_htab[0][1],
                      xbox360_trace_htab[1][0], xbox360_trace_htab[1][1],
                      ack_reads, (unsigned int)ack_first, (unsigned int)ack_last,
-                     ack_vector != 0x7C);
+                     ack_vector != 0x7C,
+                     xbox360_trace_ic_slot_at_setup, xbox360_trace_ic_group_on_arrival,
+                     ic_slot, ic_valid, xbox360_trace_ic_faults, ic_evictions);
             set_property(find_dev("/chosen"), "xbox360-trace", trace_text,
                          strlen(trace_text) + 1);
         }

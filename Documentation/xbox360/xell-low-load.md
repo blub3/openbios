@@ -207,3 +207,42 @@ A start that boots leaves the numbers in the device tree, property
 order of the screen's line, then `ack` with the reads, the first and the last
 vector, and 1 if a vector was still pending. From Mac OS X:
 `ioreg -p IODeviceTree -w0 -n chosen | grep xbox360-trace`.
+
+## Trace build 3 (`claude/xell-low-load-trace-ic`)
+
+Made on 2026-12-06 after the trace build stopped on an eject start with
+`registers at ea000010 cleared` as its last line: the stop lies at the first
+read of the interrupt controller, or in the print after it.
+
+What the source says about that read. It is a suspect, not yet shown on the
+console:
+
+- `setup_mmu` writes the controller's page (virtual `0xF0000000`, physical
+  `0x200_0005_0000`) into the page table once, with `hash_page`. No
+  translation list knows the page.
+- `hash_page` puts it into group `0x40F` of the table (byte offset
+  `0x20780`). That lies in the 192 KiB `setup_mmu` does not clear.
+- When all eight entries of a group have the valid bit, `hash_page`
+  overwrites one of them. A counter chooses which, and every such overwrite,
+  in any group, moves the counter on. On the eject start of 2026-12-06 all
+  16384 entries of the area had the valid bit on arrival; through Aurora it
+  was 3990. With a full group, a later entry for another page of the same
+  group can overwrite the controller's.
+- The controller is first used in the interrupt loop. If its entry is gone,
+  the page fault path finds no translation and maps the page onto itself,
+  that is onto physical `0xF0000000`. What a read there does on this machine
+  is not known.
+
+The build adds to the trace build, and clears 64 KiB as before:
+
+| Line | What it tells |
+| --- | --- |
+| `interrupt controller page in the page table` or `GONE from the page table`, then `slot A at setup (B of 8 valid before), slot C now (D valid), E evictions` | just before the loop: A, the slot `setup_mmu`'s entry went to; B, how many entries of its group had the valid bit before; C, the slot now, -1 if gone; D, valid entries now; E, how often `hash_page` has overwritten an entry |
+| `faults on the interrupt controller page, answered with its address: N` | after the loop. The page fault path now knows the page and counts its faults. N above 0 with `GONE` before: the entry was missing at the read, and the start went on because the fault was answered |
+
+The property `xbox360-trace` gets `ic A B C D faults N evict E` behind the
+earlier numbers.
+
+- `GONE`, faults above 0, and the start goes on: the suspect is shown.
+- `in the page table`, and the start stops with no further line: the suspect
+  is wrong; the read hangs for another reason.

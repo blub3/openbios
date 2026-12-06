@@ -299,6 +299,7 @@ next_evicted_slot(void)
     next_grab_slot_va = &next_grab_slot;
     r = *next_grab_slot_va;
     *next_grab_slot_va = (r + 1) % 8;
+    xbox360_trace_evictions++;
 
     return r;
 }
@@ -403,6 +404,16 @@ dsi_exception(void)
     asm volatile("mfdsisr %0" : "=r" (dsisr) : );
 
     trace_fault_loop("DSI", dar, &trace_last, &trace_in_a_row, &trace_reported);
+    if ((dar & ~0xFFFUL) == XBOX360_IC_VIRT) {
+        /* Trace build 3: setup_mmu writes the interrupt controller's page
+         * into the page table once, and no translation list knows it. If
+         * that entry has been pushed out, the lines below would map the
+         * page onto physical address 0xF0000000 instead of the controller.
+         * Here the fault is counted and answered with the right address. */
+        xbox360_trace_ic_faults++;
+        hash_page(dar, XBOX360_IC_PHYS, 0x6a);
+        return;
+    }
     phys = ea_to_phys(dar, &mode);
     hash_page(dar, phys, mode);
 }
@@ -433,6 +444,38 @@ isi_exception(void)
 /************************************************************************/
 
 unsigned int xbox360_trace_htab[2][2];
+unsigned int xbox360_trace_evictions;
+unsigned int xbox360_trace_ic_faults;
+int xbox360_trace_ic_slot_at_setup = -2;
+int xbox360_trace_ic_group_on_arrival = -2;
+
+/* Trace build 3: the slot of the interrupt controller's entry in its group
+ * of eight (the group hash_page uses for that page), or -1 if the entry is
+ * not there. *valid gets the number of entries of the group that have the
+ * valid bit. The arithmetic is hash_page's. */
+int
+xbox360_trace_ic_slot(int *valid)
+{
+    uint64_t vsid = (XBOX360_IC_VIRT >> 28) + SEGR_BASE;
+    uint64_t pgidx = (XBOX360_IC_VIRT & 0x0FFFFFFF) >> PAGE_SHIFT;
+    uint64_t avpn = (vsid << 12) | ((pgidx >> 4) & 0x0F80);
+    uint64_t hash = ((vsid ^ pgidx) << 7) & 0x00003FFFFFFFFF80ULL;
+    uint64_t sdr = mfsdr1();
+    uint64_t htab_mask = 0x0FFFFFFF >> (28 - (sdr & 0x1F));
+    uint64_t mask = (htab_mask << 18) | 0x3FF80;
+    mPTE_64_t *pp = (mPTE_64_t *)(unsigned long)(sdr | (hash & mask));
+    int i, slot = -1;
+
+    *valid = 0;
+    for (i = 0; i < 8; i++) {
+        if (!pp[i].v)
+            continue;
+        (*valid)++;
+        if (pp[i].avpn == (avpn >> 7) && pp[i].rpn == (XBOX360_IC_PHYS >> 12))
+            slot = i;
+    }
+    return slot;
+}
 
 void
 setup_mmu(void)
@@ -476,7 +519,13 @@ setup_mmu(void)
 	mtmsr(mfmsr() | MSR_IR | MSR_DR);
 
     // Map the interrupt controller for later use.
-    hash_page(XBOX360_IC_VIRT, XBOX360_IC_PHYS, 0x6a);
+    {
+        int valid;
+
+        xbox360_trace_ic_slot(&xbox360_trace_ic_group_on_arrival);
+        hash_page(XBOX360_IC_VIRT, XBOX360_IC_PHYS, 0x6a);
+        xbox360_trace_ic_slot_at_setup = xbox360_trace_ic_slot(&valid);
+    }
 }
 
 void
