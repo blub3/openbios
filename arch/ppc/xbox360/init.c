@@ -955,6 +955,21 @@ arch_of_init(void)
         printk("Trace: interrupt ack read %u vectors, first %x, last %x%s\n",
                ack_reads, (unsigned int)ack_first, (unsigned int)ack_last,
                ack_vector != 0x7C ? "; STILL PENDING, going on" : "");
+
+        /* The same numbers for Mac OS X: a start that boots needs no photo.
+         * "htab": the four page table counts in the order of the screen's
+         * line; "ack": reads, first vector, last vector, 1 if still pending. */
+        {
+            char trace_text[128];
+
+            snprintf(trace_text, sizeof(trace_text), "htab %u %u %u %u ack %u %x %x %d",
+                     xbox360_trace_htab[0][0], xbox360_trace_htab[0][1],
+                     xbox360_trace_htab[1][0], xbox360_trace_htab[1][1],
+                     ack_reads, (unsigned int)ack_first, (unsigned int)ack_last,
+                     ack_vector != 0x7C);
+            set_property(find_dev("/chosen"), "xbox360-trace", trace_text,
+                         strlen(trace_text) + 1);
+        }
     }
     out_be64((uint64_t*)(XBOX360_IC_VIRT + 0x68), 0);
 
