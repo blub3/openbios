@@ -176,7 +176,6 @@
   <object source="xbox360/macosx/macosx.c" flags="-I$(SRCDIR)/arch/ppc"/>
   <object source="xbox360/macosx/xnu_version.c" flags="-I$(SRCDIR)/arch/ppc"/>
   <object source="xbox360/macosx/xnu.c" flags="-I$(SRCDIR)/arch/ppc"/>
-  <!-- Last, so that its slot lies after the Forth dictionary's data and moves nothing. -->
   <object source="xbox360/settings.c" flags="-I$(SRCDIR)/arch/ppc"/>
  </library>
 
