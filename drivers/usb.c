@@ -38,6 +38,7 @@
 #include "libc/byteorder.h"
 
 hci_t *usb_hcs = 0;
+int usb_poll_trace;
 
 static void usb_nop_init (usbdev_t *dev);
 
@@ -123,15 +124,23 @@ usb_poll (void)
 	if (usb_hcs == 0)
 		return;
 	hci_t *controller = usb_hcs;
+	/* Trace build: one line per poll, each device named before its poll,
+	 * so a poll that never returns is the last name on the screen. */
+	if (usb_poll_trace)
+		printk("Trace: USB poll");
 	while (controller != NULL) {
 		int i;
 		for (i = 0; i < 128; i++) {
 			if (controller->devices[i] != 0) {
+				if (usb_poll_trace)
+					printk(" %08x/%d", controller->reg_base, i);
 				controller->devices[i]->poll (controller->devices[i]);
 			}
 		}
 		controller = controller->next;
 	}
+	if (usb_poll_trace)
+		printk(" done\n");
 }
 
 void

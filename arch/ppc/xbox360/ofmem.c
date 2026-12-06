@@ -370,9 +370,31 @@ hash_page(unsigned long ea, uint64_t phys, ucell mode)
     asm volatile("tlbie %0" :: "r"(ea));
 }
 
+/* Trace build: the same page faulting again and again means the processor
+ * does not use the entry hash_page wrote. Reported once for each kind. */
+static void
+trace_fault_loop(const char *kind, unsigned long addr, unsigned long *last_page,
+                 unsigned int *in_a_row, int *reported)
+{
+    unsigned long page = addr & ~0xFFFUL;
+
+    if (page != *last_page) {
+        *last_page = page;
+        *in_a_row = 0;
+        return;
+    }
+    if (++*in_a_row == 100000 && !*reported) {
+        *reported = 1;
+        printk("Trace: %s loop: 100000 faults in a row at %lx\n", kind, addr);
+    }
+}
+
 void
 dsi_exception(void)
 {
+    static unsigned long trace_last = 1;
+    static unsigned int trace_in_a_row;
+    static int trace_reported;
     unsigned long dar, dsisr;
     ucell mode;
     phys_addr_t phys;
@@ -380,6 +402,7 @@ dsi_exception(void)
     asm volatile("mfdar %0" : "=r" (dar) : );
     asm volatile("mfdsisr %0" : "=r" (dsisr) : );
 
+    trace_fault_loop("DSI", dar, &trace_last, &trace_in_a_row, &trace_reported);
     phys = ea_to_phys(dar, &mode);
     hash_page(dar, phys, mode);
 }
@@ -394,6 +417,13 @@ isi_exception(void)
     asm volatile("mfsrr0 %0" : "=r" (nip) : );
     asm volatile("mfsrr1 %0" : "=r" (srr1) : );
 
+    {
+        static unsigned long trace_last = 1;
+        static unsigned int trace_in_a_row;
+        static int trace_reported;
+
+        trace_fault_loop("ISI", nip, &trace_last, &trace_in_a_row, &trace_reported);
+    }
     phys = ea_to_phys(nip, &mode);
     hash_page(nip, phys, mode);
 }
@@ -402,9 +432,34 @@ isi_exception(void)
 /*	init / cleanup							*/
 /************************************************************************/
 
+unsigned int xbox360_trace_htab[2][2];
+
 void
 setup_mmu(void)
 {
+    /* Trace build: look at the 256 KiB the processor uses as its page table
+     * (size field 0 in SDR1) before any of it is cleared. An entry is 16
+     * bytes; its valid bit is the lowest bit of the second word. This
+     * firmware's own entries have a zero first word and, in the second,
+     * segment number SEGR_BASE to SEGR_BASE + 15 above bit 12, the valid bit
+     * and nothing in bits 1 to 6 (hash_page). */
+    {
+        const uint32_t *htab_word = (const uint32_t *)HASH_BASE;
+        unsigned int htab_slot;
+
+        for (htab_slot = 0; htab_slot < 0x40000 / 16; htab_slot++) {
+            uint32_t first = htab_word[htab_slot * 4];
+            uint32_t second = htab_word[htab_slot * 4 + 1];
+            int part = htab_slot >= HASH_SIZE / 16;
+
+            if (!(second & 1))
+                continue;
+            xbox360_trace_htab[part][0]++;
+            if (first == 0 && (second & 0xFFFF007F) == ((SEGR_BASE << 12) | 1))
+                xbox360_trace_htab[part][1]++;
+        }
+    }
+
 	// Configure SDR1 for the hash tables
     memset((void *)HASH_BASE, 0, HASH_SIZE);
 	mtsdr1(HASH_BASE | MAX(HASH_BITS - 18, 0));

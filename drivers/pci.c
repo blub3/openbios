@@ -1238,6 +1238,7 @@ void ob_usb_init_pending(void)
     unsigned int i;
     int ehci;
     printk("USB startup v3 (OHCI class fallback): %u queued controllers\n", pending_usb_count);
+    usb_poll_trace = 1;
     for (ehci = 1; ehci >= 0; ehci--) {
         for (i = 0; i < pending_usb_count; i++) {
             if (pending_usb[i].ehci != ehci) continue;
@@ -1250,8 +1251,10 @@ void ob_usb_init_pending(void)
                 ob_usb_ohci_init(get_path_from_ph(pending_usb[i].node), pending_usb[i].addr);
         }
     }
+    usb_poll_trace = 0;
     pending_usb_count = 0;
     activate_dev(saved);
+    printk("Trace: USB startup done\n");
 }
 #endif
 

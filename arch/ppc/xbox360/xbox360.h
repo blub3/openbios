@@ -31,6 +31,13 @@
 extern unsigned int xbox360_video_width;
 extern unsigned int xbox360_video_height;
 
+/* Trace build: what the page table area held when the firmware arrived
+ * (ofmem.c, setup_mmu). [part][kind]; part 0: the 64 KiB that setup_mmu
+ * clears, part 1: the other 192 KiB of the 256 KiB the processor uses;
+ * kind 0: entries with the valid bit, kind 1: of those, entries shaped like
+ * the ones this firmware writes. */
+extern unsigned int xbox360_trace_htab[2][2];
+
 #include "kernel.h"
 
 #endif

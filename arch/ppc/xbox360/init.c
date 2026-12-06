@@ -839,6 +839,10 @@ arch_of_init(void)
            OPENBIOS_BUILD_DATE);
 
     printk("Memory: %dM\n", ofmem->ramsize / 1024 / 1024);
+    printk("Trace: page table area on arrival, valid-looking entries (like this firmware's):\n");
+    printk("Trace:   %u (%u) in the 64K that are cleared, %u (%u) in the 192K that are not\n",
+           xbox360_trace_htab[0][0], xbox360_trace_htab[0][1],
+           xbox360_trace_htab[1][0], xbox360_trace_htab[1][1]);
 
     //
     // Create the device tree info.
@@ -931,9 +935,27 @@ arch_of_init(void)
     for (int i = 0; i < 0x10; i++) {
         out_le32((uint32_t*)(0xEA000000 + 0x10 + i * 4), 0);
     }
+    printk("Trace: registers at ea000010 cleared\n");
 
     // Ack all outstanding interrupts.
-    while (in_be64((uint64_t*)(XBOX360_IC_VIRT + 0x50)) != 0x7C);
+    // Trace build: the loop has a limit and reports what it read. Without
+    // the limit it waits for ever, with no message, while a vector other
+    // than 0x7C keeps coming.
+    {
+        unsigned int ack_reads = 0;
+        uint64_t ack_vector, ack_first = 0x7C, ack_last = 0x7C;
+
+        while ((ack_vector = in_be64((uint64_t*)(XBOX360_IC_VIRT + 0x50))) != 0x7C) {
+            if (ack_reads == 0)
+                ack_first = ack_vector;
+            ack_last = ack_vector;
+            if (++ack_reads == 1000000)
+                break;
+        }
+        printk("Trace: interrupt ack read %u vectors, first %x, last %x%s\n",
+               ack_reads, (unsigned int)ack_first, (unsigned int)ack_last,
+               ack_vector != 0x7C ? "; STILL PENDING, going on" : "");
+    }
     out_be64((uint64_t*)(XBOX360_IC_VIRT + 0x68), 0);
 
     device_end();
@@ -960,4 +982,5 @@ arch_of_init(void)
     ofmem_claim_phys(load_base, 0x800000, 0);
     ofmem_claim_virt(load_base, 0x800000, 0);
     ofmem_map(load_base, load_base, 0x800000, 0);
+    printk("Trace: firmware start-up done\n");
 }

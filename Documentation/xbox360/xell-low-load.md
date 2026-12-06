@@ -182,3 +182,22 @@ loader, the start of the staging buffer with the newer ones. A leftover word
 would have to look like a valid entry for an address in use to do harm, and
 starts through the sections loader have worked with this for months. It is
 recorded here because the leftover contents differ between loaders.
+
+## Trace build (this branch only, not for the stick's default)
+
+Made on 2026-12-06 to find where start B stopped. It changes one thing in
+behaviour: the interrupt loop gives up after 1,000,000 reads and goes on. All
+else is messages, each starting with "Trace:".
+
+| Line | Where | What it tells |
+| --- | --- | --- |
+| `page table area on arrival ... N (M) in the 64K that are cleared, N (M) in the 192K that are not` | under the banner | what lay in the 256 KiB the processor uses as its page table before `setup_mmu` cleared the first 64 KiB: entries with the valid bit, and in brackets those shaped like this firmware's own. A number in the last bracket means entries of an earlier run are still in use as page table |
+| `USB poll <controller>/<device> ... done` | after each OHCI controller's start | each device is named before its poll. A poll that never returns is the last name on the screen |
+| `USB startup done` | after the last controller | |
+| `registers at ea000010 cleared` | | |
+| `interrupt ack read N vectors, first X, last Y` | | what the loop read. `STILL PENDING, going on`: the loop would not have ended |
+| `firmware start-up done` | end of `arch_of_init` | the next line on the screen is the autoboot message |
+| `DSI loop` / `ISI loop: 100000 faults in a row at A` | any time | one page faulting without end: the processor does not use the entry the firmware wrote |
+
+Read the last "Trace:" line on the screen: the stop lies after it and before
+the line that should follow.
