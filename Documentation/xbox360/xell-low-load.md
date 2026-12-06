@@ -274,3 +274,55 @@ Built on the owner's PC in the builder image of the workflow
 (`ghcr.io/openbios/openbios-builder:master`, the digest the workflow's log
 names). Control: commit `e211887` rebuilt there equals the workflow's file in
 all but the six bytes of the build time.
+
+## Result on the console (2026-12-06, 06:44 to 08:33): why the eject start stopped
+
+Xbox 360 Slim, Mac OS X 10.4.11, `smp6c` profile. Eleven starts; the record
+is `osx360/session-baseline/2026-12-06-eject-stop/RESULTS.md`.
+
+| Start | Build | Route | Result | `xbox360-trace`, or the photo's lines |
+| --- | --- | --- | --- | --- |
+| T0, T0b | trace (`c2f83a7`) | Aurora | booted | `htab 413 0 3577 0 ack 4 78 14 0`, twice the same |
+| T1 | trace (`c2f83a7`) | eject | **stopped**, last line `registers at ea000010 cleared` | page table area `4096 (0)`, `12288 (0)` |
+| K1 | trace 3 (`e211887`) | eject | booted | `htab 4096 0 12288 0 ack 3 74 14 0 ic 5 8 5 8 faults 0 evict 1788` |
+| K2 | trace 3 (`e211887`) | eject | booted | `htab 4094 0 12277 0 ack 3 74 14 0 ic 5 8 5 8 faults 0 evict 1778` |
+| F1 | trace 4 (`130ddf5`) | Aurora, forced test | **stopped**, last line `entry taken out; reading the controller now` | `419 (0)`, `3619 (0)`; `slot 0 at setup (0 of 8 valid before), slot 0 now (3 valid), 42 evictions`; `writes into its group: 3, page:slot f0000:0 ea001:1 1f00e:2` |
+| G1 | trace 4 (`130ddf5`) | eject | booted | `htab 4019 0 12050 0 ack 3 74 14 0 ic 5 8 -1 8 faults 1 evict 1576 grp 3 f0000:5 ea001:4 1f00e:5 over 1f00e force 0 0 0 7c 7c 0` |
+
+What this shows, link by link:
+
+1. After a start by the XeLL in the flash the 256 KiB the processor searches
+   as page table arrive almost or wholly full of leftovers with the valid bit
+   (16069 to 16384 of 16384 entries). After a start through Aurora it is
+   about 4000. `setup_mmu` clears the first 64 KiB only.
+2. The interrupt controller's page is written into group `0x40F`, in the
+   part that is not cleared. With the group full (8 of 8) the entry goes in
+   by overwriting another, and so does every later entry: 1576 to 1788
+   overwrites before the interrupt loop.
+3. Two more pages are written into the same group before the controller is
+   first used: `0xEA001000` (the SMC's registers) and `0x1F00E000` (screen
+   memory). Through Aurora they take free slots (F1: 0, 1, 2).
+4. In G1 the screen page took slot 5, the controller's slot (`over 1f00e`).
+   The entry was gone before the loop (`-1`).
+5. With the entry gone and the page fault path as it was, the first read of
+   the controller never comes back (F1, forced; T1 and the start of
+   2026-12-05 23:14 by themselves). The fault path knows no translation for
+   the page and maps it onto itself, physical `0xF0000000`.
+6. Answering that fault with the controller's address lets the start go on
+   (G1: `faults 1`, then 3 vectors read, Mac OS X booted).
+
+Whether it happens on a given start depends on the count of overwrites
+before the two later writes, and that on how many free slots the leftovers
+have. K1 and K2 were not hit.
+
+Six processors after an eject start: run once, on K1 (trace build 3), check
+sheet with 0 failures.
+
+Not a fix: these are trace builds, and build 4 stops on purpose through
+Aurora. The fix is to be a build of its own: the page fault path knows the
+controller's page, and `setup_mmu` clears the whole table.
+
+Seen besides, not the firmware's stop: after each of the three eject starts
+that booted (K1, K2, G1) the `smp6c` profile showed no picture; the graphics
+driver's ring stood at `rptr=0x410 wptr=0x412`. `xbox360-inherited-scanout`
+reads the same after eject and Aurora starts.
