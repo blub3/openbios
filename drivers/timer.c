@@ -79,7 +79,18 @@ void setup_timers(void)
 /*
  * TODO: pass via lb table
  */
+#ifdef CONFIG_XBOX360
+/*
+ * XBOX360_TIMEBASE_FREQ (arch/ppc/xbox360/xbox360.h), the firmware's own
+ * count. cpu_xenon_init sets the same value again, but the 1080p probe in
+ * arch_of_init waits before it does; from 10000000 / 4 its waits would be
+ * 25 times shorter than written. tests/xbox360-timer-start-test.py keeps
+ * the two numbers equal.
+ */
+unsigned long timer_freq = 50000000;
+#else
 unsigned long timer_freq = 10000000 / 4;
+#endif
 
 void udelay(unsigned int usecs)
 {

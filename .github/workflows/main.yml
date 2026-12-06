@@ -80,6 +80,8 @@ jobs:
         run: |
           python3 tests/xbox360-xell-load-test.py build/release/obj-ppc/openbios-xbox360.elf
           python3 tests/xbox360-xell-load-test.py build/debug/obj-ppc/openbios-xbox360.elf
+          python3 tests/xbox360-timer-start-test.py build/release/obj-ppc/openbios-xbox360.elf
+          python3 tests/xbox360-timer-start-test.py build/debug/obj-ppc/openbios-xbox360.elf
 
       - name: Make the low-load ELFs
         run: |
