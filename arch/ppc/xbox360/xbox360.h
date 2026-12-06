@@ -31,7 +31,11 @@
  * bus-frequency property, 4 x 50 MHz as declared since the first xbox360
  * build. Documentation/xbox360/timebase.md. */
 #define XBOX360_TIMEBASE_FREQ       50000000
-#define XBOX360_TIMEBASE_DECLARED   XBOX360_TIMEBASE_FREQ
+/* 3,192,000,000 / 64: libxenon's rate (drivers/ppc/timebase.h, 2011,
+ * "preciser frequency"); XeLL and the Linux port declare 50 MHz. The
+ * console's clock lost 0.22% against 50 MHz on 2026-12-06. A candidate
+ * until a console test measures the drift with it. */
+#define XBOX360_TIMEBASE_DECLARED   49875000
 #define XBOX360_BUS_FREQ            200000000
 #define XBOX360_CPU_FREQ            3200000000
 #define XBOX360_CPU_NAME            "PowerPC,Xenon"
