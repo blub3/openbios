@@ -293,6 +293,54 @@ xbox360_gpu_read(unsigned int reg)
     return in_be32((volatile uint32_t *)(XBOX360_GPU_BASE + reg));
 }
 
+/*
+ * The GPU's state at handover, read in entry() before the firmware's first
+ * GPU access and published in /chosen as xbox360-gpu-handover: one pair of
+ * 32-bit words per register, its byte offset from XBOX360_GPU_BASE and the
+ * value read (in memory order, big-endian on the console). Reads only, each
+ * register once. The list is XenosGPU's register dump (osx360-drivers,
+ * XenosGPU/src/XenosGPU_Ring.cpp, kDumpRegisters), read at every XenosGPU
+ * load since 2026-11-26 on both start routes without a read error. Never
+ * add a register outside it: reading 0x87E4, 0x2908, 0x3C08 or 0x3C10 sets
+ * a read error, and the data ports 0x1180, 0x07E8 and 0x07B4 change state
+ * when read.
+ */
+static const uint16_t xbox360_handover_regs[] = {
+    0x0004, 0x00E0, 0x00E4, 0x00E8, 0x00EC, 0x00F0, 0x00F4, 0x0100, 0x0104, 0x0108,
+    0x010C, 0x0110, 0x0118, 0x011C, 0x01A8, 0x0300, 0x0700, 0x0704, 0x070C, 0x0710,
+    0x0714, 0x0718, 0x0720, 0x0754, 0x0758, 0x075C, 0x0760, 0x0764, 0x0770, 0x0774,
+    0x07B0, 0x07C8, 0x07CC, 0x07D8, 0x07DC, 0x07F0, 0x07F4, 0x07F8, 0x07FC, 0x0E50,
+    0x0E6C, 0x0E70, 0x0E74, 0x0E84, 0x0ECC, 0x0ED0, 0x0ED4, 0x0EDC, 0x1100, 0x110C,
+    0x1110, 0x1134, 0x1138, 0x113C, 0x1148, 0x1160, 0x1164, 0x1168, 0x116C, 0x11FC,
+    0x15E0, 0x15E4, 0x15E8, 0x15EC, 0x15F0, 0x15F4, 0x15F8, 0x15FC, 0x1740, 0x1800,
+    0x1804, 0x1808, 0x180C, 0x1810, 0x1814, 0x1818, 0x181C, 0x1820, 0x1824, 0x1828,
+    0x182C, 0x1830, 0x1834, 0x1838, 0x1848, 0x184C, 0x1850, 0x2054, 0x2154, 0x28A4,
+    0x28A8, 0x28AC, 0x2900, 0x3214, 0x3294, 0x3300, 0x3400, 0x3408, 0x340C, 0x3C40,
+    0x3C44, 0x3C48, 0x3C4C, 0x6110, 0x8018
+};
+#define XBOX360_HANDOVER_COUNT \
+    (sizeof(xbox360_handover_regs) / sizeof(xbox360_handover_regs[0]))
+static uint32_t xbox360_gpu_handover[2 * XBOX360_HANDOVER_COUNT];
+
+static void
+xbox360_read_gpu_handover(void)
+{
+    for (unsigned int i = 0; i < XBOX360_HANDOVER_COUNT; i++) {
+        xbox360_gpu_handover[2 * i] = xbox360_handover_regs[i];
+        xbox360_gpu_handover[2 * i + 1] = xbox360_gpu_read(xbox360_handover_regs[i]);
+    }
+}
+
+static void
+xbox360_record_gpu_handover(void)
+{
+    phandle_t chosen = find_dev("/chosen");
+
+    if (chosen)
+        set_property(chosen, "xbox360-gpu-handover",
+                     (char *)xbox360_gpu_handover, sizeof(xbox360_gpu_handover));
+}
+
 static void
 xbox360_read_video_geometry(void)
 {
@@ -455,6 +503,7 @@ entry(void)
 
     arch = &xbox360_arch;
 
+    xbox360_read_gpu_handover();
     xbox360_read_video_geometry();
 
     // Switch framebuffer to new location
@@ -898,6 +947,7 @@ arch_of_init(void)
     if (native_hdmi.version)
         set_property(find_dev("/chosen"), XENON_NATIVE_HDMI_PROPERTY,
                      (char *)&native_hdmi, sizeof(native_hdmi));
+    xbox360_record_gpu_handover();
 
     printk("Xenos inherited scanout: %s; using %ux%u\n", xbox360_scanout_info,
            xbox360_video_width, xbox360_video_height);
