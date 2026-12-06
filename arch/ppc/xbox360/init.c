@@ -937,10 +937,12 @@ arch_of_init(void)
      * its page went to and how many entries of its group had the valid bit
      * before; the same two now; how often hash_page has written over an
      * entry; the writes into the controller's group (page:slot of the first
-     * eight); the page whose entry was written over the controller's. */
+     * eight); the page whose entry was written over the controller's; how
+     * often hash_page found a page's own entry. */
     int ic_valid;
     int ic_slot = xbox360_trace_ic_slot(&ic_valid);
     unsigned int ic_evictions = xbox360_trace_evictions;
+    unsigned int found_entries = xbox360_trace_found;
     unsigned int grp_writes = xbox360_trace_group_writes;
     unsigned int grp_over = xbox360_trace_ic_overwriter;
     char grp_text[96], over_text[12];
@@ -973,20 +975,20 @@ arch_of_init(void)
          * in its first 64 KiB, of those the ones shaped like this
          * firmware's own, and the same two for the other 192 KiB. "ack":
          * vectors the loop above read, the first, the last, and 0. "ic",
-         * "evict", "grp", "over": the numbers taken above. "faults": page
-         * faults on the controller's page that dsi_exception answered with
-         * the controller's address. */
+         * "evict", "grp", "over", "found": the numbers taken above.
+         * "faults": page faults on the controller's page that dsi_exception
+         * answered with the controller's address. */
         {
             char trace_text[256];
 
             snprintf(trace_text, sizeof(trace_text),
-                     "htab %u %u %u %u ack %u %x %x %d ic %d %d %d %d faults %u evict %u grp %u%s over %s",
+                     "htab %u %u %u %u ack %u %x %x %d ic %d %d %d %d faults %u evict %u grp %u%s over %s found %u",
                      xbox360_trace_htab[0][0], xbox360_trace_htab[0][1],
                      xbox360_trace_htab[1][0], xbox360_trace_htab[1][1],
                      ack_reads, ack_first, ack_last, 0,
                      xbox360_trace_ic_slot_at_setup, xbox360_trace_ic_group_on_arrival,
                      ic_slot, ic_valid, xbox360_trace_ic_faults, ic_evictions,
-                     grp_writes, grp_text, over_text);
+                     grp_writes, grp_text, over_text, found_entries);
             set_property(find_dev("/chosen"), "xbox360-trace", trace_text,
                          strlen(trace_text) + 1);
         }

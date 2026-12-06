@@ -333,10 +333,15 @@ hash_page(unsigned long ea, uint64_t phys, ucell mode)
     pgaddr = sdr | (hash & mask);
     pp = (mPTE_64_t *)(unsigned long)pgaddr;
 
-    /* replace old translation */
+    /* replace old translation: this page's entry as written below (valid,
+     * primary hash, avpn >> 7 in avpn, avpn_low 0). Comparing the field
+     * with avpn itself never matched, and a page mapped again took a second
+     * slot. */
     for (found = 0, i = 0; !found && i < 8; i++)
-        if (pp[i].avpn == avpn)
+        if (pp[i].v && !pp[i].h && pp[i].avpn_low == 0 && pp[i].avpn == (avpn >> 7))
             found = 1;
+    if (found)
+        xbox360_trace_found++;
 
 
     /* otherwise use a free slot */
@@ -439,6 +444,7 @@ isi_exception(void)
 
 unsigned int xbox360_trace_htab[2][2];
 unsigned int xbox360_trace_evictions;
+unsigned int xbox360_trace_found;
 unsigned int xbox360_trace_ic_faults;
 int xbox360_trace_ic_slot_at_setup = -2;
 int xbox360_trace_ic_group_on_arrival = -2;
