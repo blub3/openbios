@@ -107,11 +107,10 @@ forward and reports where its threads stay.
 - How a real XeLL differs from the models in detail. They were written from
   the source of four commits, not from a run. On the test console both XeLL
   builds loaded the low-load copy (see the test below).
-- Whether all five waiting threads sit in the moved copy on the console. The
-  platform driver finds the waiting loop at `0x07E00060`, but the threads were
-  not started in the test: six processors panic the kernel under the tested
-  driver profile on any firmware. The check needs a low-load copy of the
-  six-thread profile's firmware.
+- Whether all five waiting threads sit in the moved copy after a start
+  through the XeLL in the flash. After a start through the XeLL from Aurora
+  they do (six-processor check below). The one start through the flash XeLL
+  made for this check stopped in the firmware before Mac OS X, cause unknown.
 - Graphics acceleration after a start with the low-load copy. No GPU driver
   was loaded in the test.
 - The test's cache model assumes that `icbi` on one thread reaches the other
@@ -148,6 +147,30 @@ same values, and start 3, 19 minutes later with a current cache, shows start
 For a start through the XeLL in the flash the default entry in `kboot.conf`
 must name a low-load file. A restart from Mac OS X still comes up in the
 dashboard.
+
+### Six-processor check (2026-12-05, 22:55 to 23:18)
+
+The same build as a low-load copy for the six-thread driver profile (the
+tested low-load file with another archive name, 3 bytes differ). Every start
+began with one processor; the sheet then started processors 1 to 5, read the
+kernel's line for each, counted each processor's decrementer ticks, ran six
+loops at once, held for two minutes and ran the health check.
+
+| Start | File | Started by | Result |
+| --- | --- | --- | --- |
+| R | the earlier firmware as built | XeLL from Aurora | passed: six processors, 0 failures. The reference for the profile and the sheet |
+| A | the low-load copy | XeLL from Aurora | passed: six processors, 0 failures; one "processor_start returned" line for each of processors 1 to 5, 722 to 2005 decrementer ticks in 5 s, six loops 3.53 s each, six processors still running after 120 s. Device tree equal to R's, all 54 handles lower by 4 |
+| B | the low-load copy | XeLL in the flash (eject button) | **did not boot.** The firmware's screen ended with the last port of the last USB controller ("OHCI port 5 initial status=00000100"); the line "Mac OS X SSD autoboot v1" never came. The sheet was not run |
+
+So after a start through Aurora's XeLL the five waiting threads are where the
+platform driver starts them. For the flash XeLL the check is open: the same
+code booted from it once (start 3) and stopped once (start B).
+
+Between the last line on the screen and the missing one the firmware polls
+the USB devices once more, clears 16 registers at `0xEA000010`, acknowledges
+interrupts in a loop without a time limit, and finishes its start-up, all
+without a message. Which step it was is not known. Branch
+`claude/xell-low-load-trace` adds a line after each step.
 
 ## Seen on the way, not changed
 
