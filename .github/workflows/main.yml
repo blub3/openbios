@@ -4,7 +4,7 @@ on:
   push:
     # Build for non-release tags only
     branches:
-      - "*"
+      - "**"
     tags:
       - "!v*"
   pull_request:
@@ -55,3 +55,42 @@ jobs:
             release/obj-ppc/*.dict
             release/obj-ppc/openbios-xbox360*
             release/obj-ppc/MSFT,xenons.bin
+
+  low-load:
+    runs-on: ubuntu-latest
+    name: Host tests and low-load ELF
+    needs: build
+    steps:
+      - name: Checkout OpenBIOS
+        uses: actions/checkout@v7
+
+      - name: Fetch the firmware build
+        uses: actions/download-artifact@v7
+        with:
+          name: openbios-xbox360-latest
+          path: build
+
+      - name: Run host simulations
+        run: |
+          python3 tests/ehci-transfer-test.py
+          python3 tests/usb-keyboard-init-test.py
+          python3 tests/ehci-handoff-test.py
+
+      - name: Load the firmware like XeLL and run its entry code
+        run: |
+          python3 tests/xbox360-xell-load-test.py build/release/obj-ppc/openbios-xbox360.elf
+          python3 tests/xbox360-xell-load-test.py build/debug/obj-ppc/openbios-xbox360.elf
+
+      - name: Make the low-load ELFs
+        run: |
+          mkdir -p lowload/release lowload/debug
+          python3 utils/xbox360-low-load.py build/release/obj-ppc/openbios-xbox360.elf lowload/release/openbios-xbox360-lowload.elf
+          python3 utils/xbox360-low-load.py build/debug/obj-ppc/openbios-xbox360.elf lowload/debug/openbios-xbox360-lowload.elf
+          readelf -lW build/release/obj-ppc/openbios-xbox360.elf lowload/release/openbios-xbox360-lowload.elf
+          sha256sum build/release/obj-ppc/openbios-xbox360.elf build/debug/obj-ppc/openbios-xbox360.elf lowload/*/*.elf
+
+      - name: Store low-load ELFs
+        uses: actions/upload-artifact@v7
+        with:
+          name: openbios-xbox360-lowload
+          path: lowload/

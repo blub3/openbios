@@ -932,8 +932,65 @@ arch_of_init(void)
         out_le32((uint32_t*)(0xEA000000 + 0x10 + i * 4), 0);
     }
 
+    /* Page table numbers for the property below, taken before the interrupt
+     * controller is used for the first time: the slot setup_mmu's entry for
+     * its page went to and how many entries of its group had the valid bit
+     * before; the same two now; how often hash_page has written over an
+     * entry; the writes into the controller's group (page:slot of the first
+     * eight); the page whose entry was written over the controller's. */
+    int ic_valid;
+    int ic_slot = xbox360_trace_ic_slot(&ic_valid);
+    unsigned int ic_evictions = xbox360_trace_evictions;
+    unsigned int grp_writes = xbox360_trace_group_writes;
+    unsigned int grp_over = xbox360_trace_ic_overwriter;
+    char grp_text[96], over_text[12];
+    int grp_len = 0;
+
+    grp_text[0] = 0;
+    for (unsigned int g = 0; g < grp_writes && g < 8; g++)
+        grp_len += snprintf(grp_text + grp_len, sizeof(grp_text) - grp_len, " %x:%u",
+                            xbox360_trace_group_log[g] >> 4, xbox360_trace_group_log[g] & 15);
+    if (grp_over)
+        snprintf(over_text, sizeof(over_text), "%x", grp_over - 1);
+    else
+        snprintf(over_text, sizeof(over_text), "none");
+
     // Ack all outstanding interrupts.
-    while (in_be64((uint64_t*)(XBOX360_IC_VIRT + 0x50)) != 0x7C);
+    {
+        unsigned int ack_reads = 0, ack_first = 0x7C, ack_last = 0x7C;
+        uint64_t ack_vector;
+
+        while ((ack_vector = in_be64((uint64_t*)(XBOX360_IC_VIRT + 0x50))) != 0x7C) {
+            if (ack_reads == 0)
+                ack_first = (unsigned int)ack_vector;
+            ack_last = (unsigned int)ack_vector;
+            ack_reads++;
+        }
+
+        /* What this start found, for Mac OS X (ioreg -p IODeviceTree -n
+         * chosen). "htab": four numbers about the page table area on
+         * arrival, before setup_mmu cleared it: entries with the valid bit
+         * in its first 64 KiB, of those the ones shaped like this
+         * firmware's own, and the same two for the other 192 KiB. "ack":
+         * vectors the loop above read, the first, the last, and 0. "ic",
+         * "evict", "grp", "over": the numbers taken above. "faults": page
+         * faults on the controller's page that dsi_exception answered with
+         * the controller's address. */
+        {
+            char trace_text[256];
+
+            snprintf(trace_text, sizeof(trace_text),
+                     "htab %u %u %u %u ack %u %x %x %d ic %d %d %d %d faults %u evict %u grp %u%s over %s",
+                     xbox360_trace_htab[0][0], xbox360_trace_htab[0][1],
+                     xbox360_trace_htab[1][0], xbox360_trace_htab[1][1],
+                     ack_reads, ack_first, ack_last, 0,
+                     xbox360_trace_ic_slot_at_setup, xbox360_trace_ic_group_on_arrival,
+                     ic_slot, ic_valid, xbox360_trace_ic_faults, ic_evictions,
+                     grp_writes, grp_text, over_text);
+            set_property(find_dev("/chosen"), "xbox360-trace", trace_text,
+                         strlen(trace_text) + 1);
+        }
+    }
     out_be64((uint64_t*)(XBOX360_IC_VIRT + 0x68), 0);
 
     device_end();

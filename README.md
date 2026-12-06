@@ -76,6 +76,13 @@ Run the host simulations with Python 3 and a C compiler with sanitizer support. 
 python3 tests/ehci-transfer-test.py
 python3 tests/usb-keyboard-init-test.py
 python3 tests/ehci-handoff-test.py
+python3 tests/xbox360-xell-load-test.py obj-ppc/openbios-xbox360.elf
+```
+
+XeLL builds from October 2026 on refuse the ELF as built, because it loads at `0x07E00000`. Make a copy that every XeLL build accepts; the firmware still runs at the same address. Tested on the console on 2026-12-05 and 2026-12-06: the copy boots Mac OS X from the XeLL Aurora starts and from the XeLL in the flash (eject button). [Background and tests](Documentation/xbox360/xell-low-load.md)
+
+```sh
+python3 utils/xbox360-low-load.py obj-ppc/openbios-xbox360.elf openbios-xbox360-lowload.elf
 ```
 
 ## Boot the tested USB layout

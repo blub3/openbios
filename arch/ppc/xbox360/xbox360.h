@@ -31,6 +31,24 @@
 extern unsigned int xbox360_video_width;
 extern unsigned int xbox360_video_height;
 
+/* Numbers for the property xbox360-trace in /chosen (ofmem.c, init.c).
+ * htab: what the page table area held when the firmware arrived, as
+ * [part][kind]; part 0: the first 64 KiB, part 1: the other 192 KiB of the
+ * 256 KiB the processor searches; kind 0: entries with the valid bit, kind
+ * 1: of those, entries shaped like the ones this firmware writes.
+ * evictions: how often hash_page wrote over an entry. ic_*: the interrupt
+ * controller's entry (slot at setup, valid entries of its group before,
+ * page faults on its page). group_*: the writes into its group. */
+extern unsigned int xbox360_trace_htab[2][2];
+extern unsigned int xbox360_trace_evictions;
+extern unsigned int xbox360_trace_ic_faults;
+extern int xbox360_trace_ic_slot_at_setup;
+extern int xbox360_trace_ic_group_on_arrival;
+extern unsigned int xbox360_trace_group_writes;
+extern unsigned int xbox360_trace_group_log[8];
+extern unsigned int xbox360_trace_ic_overwriter;
+int xbox360_trace_ic_slot(int *valid);
+
 #include "kernel.h"
 
 #endif

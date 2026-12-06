@@ -50,6 +50,9 @@ extern void setup_mmu(void);
 
 #define HASH_BITS		15
 #define HASH_SIZE		(2 << HASH_BITS)
+/* The table the processor searches. SDR1 gets the size field
+ * MAX(HASH_BITS - 18, 0), so it is never smaller than 256 KiB. */
+#define HASH_TABLE_BYTES	(1UL << (18 + MAX(HASH_BITS - 18, 0)))
 #define SEGR_BASE		0x0400
 
 #define FREE_BASE_1		0x00004000
@@ -299,6 +302,7 @@ next_evicted_slot(void)
     next_grab_slot_va = &next_grab_slot;
     r = *next_grab_slot_va;
     *next_grab_slot_va = (r + 1) % 8;
+    xbox360_trace_evictions++;
 
     return r;
 }
@@ -347,6 +351,25 @@ hash_page(unsigned long ea, uint64_t phys, ucell mode)
         i = next_evicted_slot() + 1;
     i--;
 
+    /* For the property xbox360-trace: the writes into the interrupt
+     * controller's group, and whether one of them lands on the controller's
+     * entry. */
+    {
+        uint64_t ic_vsid = (XBOX360_IC_VIRT >> 28) + SEGR_BASE;
+        mPTE_64_t *ic_pp = (mPTE_64_t *)(unsigned long)
+            (sdr | (((ic_vsid << vsid_sh) & vsid_mask) & mask));
+
+        if (pp == ic_pp) {
+            if ((ea & ~0xFFFUL) != XBOX360_IC_VIRT && !xbox360_trace_ic_overwriter &&
+                pp[i].v && pp[i].avpn == ((ic_vsid << 12) >> 7) &&
+                pp[i].rpn == (XBOX360_IC_PHYS >> 12))
+                xbox360_trace_ic_overwriter = (ea >> 12) + 1;
+            if (xbox360_trace_group_writes < 8)
+                xbox360_trace_group_log[xbox360_trace_group_writes] = ((ea >> 12) << 4) | i;
+            xbox360_trace_group_writes++;
+        }
+    }
+
     {
     mPTE_64_t p = {
         // .avpn_low = avpn,
@@ -380,6 +403,18 @@ dsi_exception(void)
     asm volatile("mfdar %0" : "=r" (dar) : );
     asm volatile("mfdsisr %0" : "=r" (dsisr) : );
 
+    if ((dar & ~0xFFFUL) == XBOX360_IC_VIRT) {
+        /* The interrupt controller's page. setup_mmu writes it into the
+         * page table by hand; no translation list knows it, and its
+         * physical address does not fit phys_addr_t. If hash_page has
+         * written another page's entry over it, the lines below would map
+         * the page onto itself, physical 0xF0000000, and the read that
+         * faulted would never come back (seen on the console 2026-12-06).
+         * Write the entry again instead. */
+        xbox360_trace_ic_faults++;
+        hash_page(dar, XBOX360_IC_PHYS, 0x6a);
+        return;
+    }
     phys = ea_to_phys(dar, &mode);
     hash_page(dar, phys, mode);
 }
@@ -402,11 +437,76 @@ isi_exception(void)
 /*	init / cleanup							*/
 /************************************************************************/
 
+unsigned int xbox360_trace_htab[2][2];
+unsigned int xbox360_trace_evictions;
+unsigned int xbox360_trace_ic_faults;
+int xbox360_trace_ic_slot_at_setup = -2;
+int xbox360_trace_ic_group_on_arrival = -2;
+unsigned int xbox360_trace_group_writes;
+unsigned int xbox360_trace_group_log[8];
+unsigned int xbox360_trace_ic_overwriter;
+
+/* For the property xbox360-trace: the slot of the interrupt controller's
+ * entry in its group of eight (the group hash_page uses for that page), or
+ * -1 if the entry is not there. *valid gets the number of entries of the
+ * group that have the valid bit. The arithmetic is hash_page's. */
+int
+xbox360_trace_ic_slot(int *valid)
+{
+    uint64_t vsid = (XBOX360_IC_VIRT >> 28) + SEGR_BASE;
+    uint64_t pgidx = (XBOX360_IC_VIRT & 0x0FFFFFFF) >> PAGE_SHIFT;
+    uint64_t avpn = (vsid << 12) | ((pgidx >> 4) & 0x0F80);
+    uint64_t hash = ((vsid ^ pgidx) << 7) & 0x00003FFFFFFFFF80ULL;
+    uint64_t sdr = mfsdr1();
+    uint64_t htab_mask = 0x0FFFFFFF >> (28 - (sdr & 0x1F));
+    uint64_t mask = (htab_mask << 18) | 0x3FF80;
+    mPTE_64_t *pp = (mPTE_64_t *)(unsigned long)(sdr | (hash & mask));
+    int i, slot = -1;
+
+    *valid = 0;
+    for (i = 0; i < 8; i++) {
+        if (!pp[i].v)
+            continue;
+        (*valid)++;
+        if (pp[i].avpn == (avpn >> 7) && pp[i].rpn == (XBOX360_IC_PHYS >> 12))
+            slot = i;
+    }
+    return slot;
+}
+
 void
 setup_mmu(void)
 {
-	// Configure SDR1 for the hash tables
-    memset((void *)HASH_BASE, 0, HASH_SIZE);
+    /* For the property xbox360-trace: look at the 256 KiB the processor
+     * uses as its page table (size field 0 in SDR1) before they are cleared.
+     * An entry is 16 bytes; its valid bit is the lowest bit of the second
+     * word. This firmware's own entries have a zero first word and, in the
+     * second, segment number SEGR_BASE to SEGR_BASE + 15 above bit 12, the
+     * valid bit and nothing in bits 1 to 6 (hash_page). */
+    {
+        const uint32_t *htab_word = (const uint32_t *)HASH_BASE;
+        unsigned int htab_slot;
+
+        for (htab_slot = 0; htab_slot < HASH_TABLE_BYTES / 16; htab_slot++) {
+            uint32_t first = htab_word[htab_slot * 4];
+            uint32_t second = htab_word[htab_slot * 4 + 1];
+            int part = htab_slot >= HASH_SIZE / 16;
+
+            if (!(second & 1))
+                continue;
+            xbox360_trace_htab[part][0]++;
+            if (first == 0 && (second & 0xFFFF007F) == ((SEGR_BASE << 12) | 1))
+                xbox360_trace_htab[part][1]++;
+        }
+    }
+
+	// Configure SDR1 for the hash tables.
+	// Clear the whole table the processor searches (256 KiB), not only
+	// HASH_SIZE (64 KiB). After a start by the XeLL in the flash the other
+	// 192 KiB arrive full of leftovers with the valid bit; hash_page then
+	// has no free slot and writes every entry over another one, also over
+	// the interrupt controller's (seen on the console 2026-12-06).
+    memset((void *)HASH_BASE, 0, HASH_TABLE_BYTES);
 	mtsdr1(HASH_BASE | MAX(HASH_BITS - 18, 0));
 
 	// Reconfigure SLBs to cover 4GB of address space (16x 256MB segments).
@@ -421,7 +521,13 @@ setup_mmu(void)
 	mtmsr(mfmsr() | MSR_IR | MSR_DR);
 
     // Map the interrupt controller for later use.
-    hash_page(XBOX360_IC_VIRT, XBOX360_IC_PHYS, 0x6a);
+    {
+        int valid;
+
+        xbox360_trace_ic_slot(&xbox360_trace_ic_group_on_arrival);
+        hash_page(XBOX360_IC_VIRT, XBOX360_IC_PHYS, 0x6a);
+        xbox360_trace_ic_slot_at_setup = xbox360_trace_ic_slot(&valid);
+    }
 }
 
 void

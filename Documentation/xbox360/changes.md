@@ -31,3 +31,26 @@ record; they do not replace the original authorship or copyright notices.
 Known limitations and unresolved installation/network behavior are listed in
 [hardware-results.md](hardware-results.md) and [usb2-bringup.md](usb2-bringup.md).
 No networking fix or successful direct DVD installation is claimed.
+
+## Low-load ELF for newer XeLL builds — 2026-12-04
+
+Host checks only. Not yet started on a console. Background, evidence and the
+console test still to do are in [xell-low-load.md](xell-low-load.md).
+
+- `utils/xbox360-low-load.py`: write a copy of the firmware ELF whose headers
+  ask for a load address of `0x02800000`. XeLL builds from libxenon `cddbd6d`
+  (October 2026) on refuse an image that ends at or above `0x05FE0000`; the ELF
+  as built ends at `0x07EDD894`. The firmware's entry code already copies the
+  image to its link address, so code, data and the run address `0x07E00000` do
+  not change. The tool refuses a firmware without the thread forward below,
+  because BootX clears the memory its waiting threads would stay in.
+- `arch/ppc/xbox360/start.S`: when the image was loaded away from its link
+  address, send hardware threads 1 to 5 from the `b .` of the load copy to the
+  `b .` at `0x07E00060`, where the platform driver expects them. Skipped when
+  the image was loaded at its link address.
+- `tests/xbox360-xell-load-test.py`: models of three generations of XeLL's ELF
+  loader and a small PowerPC interpreter that runs the firmware's entry code
+  with six threads after each load.
+- `.github/workflows/main.yml`: build on pushes to branches with a `/` in the
+  name as well (`*` did not match them), run the host tests on the built
+  firmware and store the low-load ELFs next to the build.
