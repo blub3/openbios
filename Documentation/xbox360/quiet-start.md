@@ -6,7 +6,7 @@ stick's default `RFSEN.ELF`, which is `RFSH1.ELF` with the archive name
 
 ## What it changes
 
-The firmware's own lines (every `printk`: "Welcome to OpenBIOS", "Memory",
+The firmware's own lines (every `printk`: "OpenBIOS 1.1 [date]", "Memory",
 "Patching BootX", the mkext search, …) go through one routine,
 `xbox360_putchar` (`arch/ppc/xbox360/console.c`), which draws them into the
 framebuffer. In this build that routine keeps the text in memory (the last
@@ -63,7 +63,7 @@ the owner watching:
 | # | What | Passes when |
 | --- | --- | --- |
 | Q1 | Mac OS X up | SSH within 5 minutes |
-| Q2 | No firmware text | the owner: after XeLL's own screen, black until BootX's picture (or, if BootX draws none today, until the desktop); no line such as "Welcome to OpenBIOS", "Memory", "Patching BootX" |
+| Q2 | No firmware text | the owner: after XeLL's own screen, black until BootX's picture (or, if BootX draws none today, until the desktop); no line such as "OpenBIOS 1.1 [Dec 6 2026 07:44]", "Memory", "Patching BootX" |
 | Q3 | BootX and Tiger as before | the owner: what follows is what the default shows (recorded) |
 | Q4 | The firmware's numbers | `xbox360-trace` as the default's: `ack 3 74 14 0`, `htab` third number 10000 or more, `ic 0 0 0 3 faults 0 evict 0 grp 3 f0000:0 ea001:1 1f00e:2 over none`; any difference named |
 | Q5 | Profile and kind of boot | the quiet entry is the default; `vm_page_bootstrap` 64684 free pages with the driver cache (the firmware's claimed range is unchanged) |
