@@ -249,11 +249,14 @@ patch_cpu_check(macho_sym_context_t *sym_context, uint32_t xnu_version)
         0x00000000,                 // Init function
         CPU_SUBTYPE_POWERPC_970
     };
+    // Test profile avtold only (AltiVec in the kernel, step B): the Xenon
+    // entry tells Tiger that the processor has AltiVec. Needs the vector
+    // emulator in XenonPlatform (archive XAVE.MKE); never a default.
     static const uint32_t repl_tiger[] = {
         0xFFFF0000,                 // PVR mask
         PROCESSOR_VERSION_XENON,    // PVR version and revision
-        pfFloat | pfSMPcap | pf128Byte | pf64Bit | pfL2 | pfSCOMFixUp,  // Features
-        k64Bit | kCache128,         // Capabilities
+        pfFloat | pfAltivec | pfSMPcap | pf128Byte | pf64Bit | pfL2 | pfSCOMFixUp,  // Features
+        kHasAltivec | k64Bit | kCache128,  // Capabilities
         0x00000000,                 // Power management features
         0x00000000,                 // Patch features
         0x00000000,                 // Init function
