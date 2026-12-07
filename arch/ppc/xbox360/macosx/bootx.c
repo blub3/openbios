@@ -12,6 +12,7 @@
 #include "config.h"
 #include "libopenbios/bindings.h"
 #include "macosx.h"
+#include "xbox360/xbox360.h"
 
 int gIsBootX = 0;
 
@@ -156,6 +157,10 @@ macosx_patch_bootx(char *base, unsigned long length)
     }
 
     if (bootx_check_verbose_bootargs()) {
+#ifdef CONFIG_DEBUG_CONSOLE
+        // A verbose start shows the firmware's lines too (quiet start).
+        xbox360_console_show();
+#endif
         //
         // Patch check to force enable verbose mode.
         //

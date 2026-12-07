@@ -147,12 +147,25 @@ xbox360_clearscreen(void)
 	}
 }
 
-static int
-xbox360_putchar(int c)
-{
-	const unsigned char *char_ptr;
-	unsigned char v;
+/*
+ * Quiet start (FW-13, a test build): the firmware's own lines are kept in
+ * memory and not drawn. The screen is still cleared to black once, as
+ * before the first line, so nothing left in that memory shows.
+ * xbox360_console_show() draws the kept lines and turns drawing on for
+ * good; it is called on a failure (panic, fatal_error) and when BootX is
+ * put into its verbose start. A boot that hangs without a panic shows
+ * nothing: for that, start the default firmware instead.
+ */
+#define XBOX360_KEPT_SIZE	8192
 
+static char kept[XBOX360_KEPT_SIZE];
+static unsigned int kept_next;
+static unsigned int kept_count;
+static int quiet = 1;
+
+static void
+xbox360_console_setup(void)
+{
 	if (!init || screen_width != xbox360_video_width) {
 		current_x = 10;
 		current_y = 10;
@@ -161,6 +174,15 @@ xbox360_putchar(int c)
 		xbox360_clearscreen();
 		init = 1;
 	}
+}
+
+static int
+xbox360_draw(int c)
+{
+	const unsigned char *char_ptr;
+	unsigned char v;
+
+	xbox360_console_setup();
 
 	if (c == '\n') {
 		current_y += 8;
@@ -199,6 +221,34 @@ xbox360_putchar(int c)
 
 	current_x += CHAR_SIZE_X;
   	return c;
+}
+
+static int
+xbox360_putchar(int c)
+{
+	if (!quiet)
+		return xbox360_draw(c);
+
+	xbox360_console_setup();
+	kept[kept_next] = (char)c;
+	kept_next = (kept_next + 1) % XBOX360_KEPT_SIZE;
+	if (kept_count < XBOX360_KEPT_SIZE)
+		kept_count++;
+	return c;
+}
+
+void
+xbox360_console_show(void)
+{
+	unsigned int first, i;
+
+	if (!quiet)
+		return;
+	quiet = 0;
+
+	first = (kept_next + XBOX360_KEPT_SIZE - kept_count) % XBOX360_KEPT_SIZE;
+	for (i = 0; i < kept_count; i++)
+		xbox360_draw((unsigned char)kept[(first + i) % XBOX360_KEPT_SIZE]);
 }
 
 static int

@@ -40,6 +40,9 @@ exit( int status __attribute__ ((unused)))
 void
 fatal_error( const char *err )
 {
+#ifdef CONFIG_DEBUG_CONSOLE
+    xbox360_console_show();
+#endif
     printk("Fatal error: %s\n", err );
     exit(0);
 }
@@ -47,6 +50,9 @@ fatal_error( const char *err )
 void
 panic( const char *err )
 {
+#ifdef CONFIG_DEBUG_CONSOLE
+    xbox360_console_show();
+#endif
     printk("Panic: %s\n", err );
     exit(0);
 }

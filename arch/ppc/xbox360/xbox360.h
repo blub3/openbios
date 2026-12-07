@@ -31,6 +31,9 @@
 extern unsigned int xbox360_video_width;
 extern unsigned int xbox360_video_height;
 
+/* Quiet start (console.c): draw the kept lines and every later one. */
+void xbox360_console_show(void);
+
 /* Numbers for the property xbox360-trace in /chosen (ofmem.c, init.c).
  * htab: what the page table area held when the firmware arrived, as
  * [part][kind]; part 0: the first 64 KiB, part 1: the other 192 KiB of the
