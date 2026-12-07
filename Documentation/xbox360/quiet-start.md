@@ -40,7 +40,7 @@ settings slot (`claude/boot-settings`) a `-v` in `boot-args` would show it.
   for the host against a simulated framebuffer: a quiet run sets no pixel
   and clears every one; `show()` then gives exactly the framebuffer of a run
   that draws from the start; past 8192 characters it gives that of the last
-  8192; a second `show()` changes nothing; later lines are drawn. 13 checks,
+  8192; a second `show()` changes nothing; later lines are drawn. 14 checks,
   0 failures. A planted fault (`quiet = 0` at start) is caught.
 - Built in the workflow's image with the build minute pinned to
   `RFSH1.ELF`'s: against the base's build, `console.o`, `xbox360.o`,
