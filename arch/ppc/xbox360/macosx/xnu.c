@@ -249,11 +249,15 @@ patch_cpu_check(macho_sym_context_t *sym_context, uint32_t xnu_version)
         0x00000000,                 // Init function
         CPU_SUBTYPE_POWERPC_970
     };
+    // Test files only (avtold/avcold for Tiger, LEO2/LEO3 for Leopard): the
+    // Xenon entry says that the processor has AltiVec. A program that meets
+    // one of the 22 vector forms the Xenon traps on dies unless XenonPlatform's
+    // vector emulator is loaded (archive XAVC.MKE); never a default.
     static const uint32_t repl_tiger[] = {
         0xFFFF0000,                 // PVR mask
         PROCESSOR_VERSION_XENON,    // PVR version and revision
-        pfFloat | pfSMPcap | pf128Byte | pf64Bit | pfL2 | pfSCOMFixUp,  // Features
-        k64Bit | kCache128,         // Capabilities
+        pfFloat | pfAltivec | pfSMPcap | pf128Byte | pf64Bit | pfL2 | pfSCOMFixUp,  // Features
+        kHasAltivec | k64Bit | kCache128,  // Capabilities
         0x00000000,                 // Power management features
         0x00000000,                 // Patch features
         0x00000000,                 // Init function
