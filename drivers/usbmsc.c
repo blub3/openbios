@@ -591,7 +591,13 @@ usb_msc_test_unit_ready(usbdev_t *dev)
 	}
 	usb_debug("\n");
 
-	if (read_capacity(dev) != MSC_COMMAND_OK) {
+	switch (read_capacity(dev)) {
+	case MSC_COMMAND_OK:
+		break;
+	case MSC_COMMAND_DETACHED:
+		/* The device is detached and freed: do not write into it. */
+		return USB_MSC_DETACHED;
+	default:
 		MSC_INST(dev)->ready = USB_MSC_NOT_READY;
 		return USB_MSC_NOT_READY;
 	}
