@@ -5,7 +5,8 @@ import subprocess
 import tempfile
 root = Path(__file__).resolve().parents[1]
 source = (root / 'drivers/usbehci.c').read_text()
-source = source[source.index('static int is_bulk_storage'):source.index('int ob_usb_ehci_init')]
+# attach_port (after release_unsupported) is covered by usb-disk-wait-test.py.
+source = source[source.index('static int is_bulk_storage'):source.index('/* Reset the port and enumerate')]
 preamble = r'''
 #include <stdint.h>
 #include <stdio.h>

@@ -925,6 +925,9 @@ arch_of_init(void)
     ob_pci_init();
 #ifdef CONFIG_DRIVER_USB_EHCI
     ob_usb_init_pending();
+    /* Branch firmware/lgr-usbwait, test files only: wait up to 120 s for a
+     * USB disk with an Apple partition map (drivers/usbehci.c). */
+    ob_usb_ehci_wait_for_disk();
 #endif
     feval("0 to my-self");
 

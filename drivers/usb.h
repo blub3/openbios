@@ -162,6 +162,9 @@ typedef struct {
 	u8 lun;
 	u8 num_luns;
 	void *data; /* For use by consumers of libpayload. */
+	int ud_index;		/* Its alias udN; -1 before its disk node. */
+	int map_entries;	/* The disk wait's look at it; -2 before. */
+	unsigned int wait_tries; /* The disk wait's tries to make it ready. */
 } usbmsc_inst_t;
 
 /* Possible values for quirks field. */
@@ -192,6 +195,12 @@ int readwrite_blocks (usbdev_t *dev, int start, int n, cbw_direction dir, u8 *bu
 /* Force a device to enumerate as MSC, without checking class/protocol types.
    It must still have a bulk endpoint pair and respond to MSC commands. */
 void usb_msc_force_init (usbdev_t *dev, u32 quirks);
+
+/* For the disk wait (usbehci.c): */
+int usb_msc_disk_state (usbdev_t *dev);
+int usb_msc_retry_disk (usbdev_t *dev);
+int usb_msc_apple_map (usbdev_t *dev);
+int usb_msc_ud_index (usbdev_t *dev);
 
 typedef enum { OHCI = 0, UHCI = 1, EHCI = 2, XHCI = 3} hc_type;
 
