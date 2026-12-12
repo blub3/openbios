@@ -717,7 +717,7 @@ NODE_METHODS(ob_usbmsc) = {
     { "dma-sync",		ob_usbmsc_dma_sync		},
 };
 
-static void set_ud_alias(const char *path)
+static int set_ud_alias(const char *path)
 {
     static unsigned int disk_index;
     phandle_t aliases = find_dev("/aliases");
@@ -728,6 +728,7 @@ static void set_ud_alias(const char *path)
     if (!get_property(aliases, "ud", NULL))
         set_property(aliases, "ud", path, strlen(path) + 1);
     printk("USB disk %s: %s\n", alias, path);
+    return disk_index - 1;
 }
 
 static void usb_msc_identify(usbdev_t *dev, phandle_t node)
@@ -787,7 +788,7 @@ usb_msc_create_disk(usbdev_t *dev)
 
     fword("finish-device");
 
-	set_ud_alias(get_path_from_ph(dnode));
+	MSC_INST(dev)->ud_index = set_ud_alias(get_path_from_ph(dnode));
 
 	MSC_INST(dev)->usbdisk_created = 1;
     activate_dev(saved);
@@ -863,6 +864,9 @@ void usb_msc_force_init(usbdev_t *dev, u32 quirks)
 	MSC_INST(dev)->bulk_out = 0;
 	MSC_INST(dev)->usbdisk_created = 0;
 	MSC_INST(dev)->quirks = quirks;
+	MSC_INST(dev)->ud_index = -1;
+	MSC_INST(dev)->map_entries = -2;
+	MSC_INST(dev)->wait_tries = 0;
 
 	for (i = 1; i < dev->num_endp; i++) {
 		if (dev->endpoints[i].endpoint == 0)
@@ -903,6 +907,161 @@ void usb_msc_force_init(usbdev_t *dev, u32 quirks)
 
 	/* Create the disk. */
 	usb_msc_create_disk(dev);
+}
+
+/*
+ * For the disk wait (usbehci.c, ob_usb_ehci_wait_for_disk): a firmware for
+ * test files only, never a default.
+ */
+
+/* -1: not a storage device of this driver; 0: storage without a disk node
+ * (not ready at its tries); 1: storage with a disk node. */
+int usb_msc_disk_state(usbdev_t *dev)
+{
+	if (!dev || dev->destroy != usb_msc_destroy || !dev->data)
+		return -1;
+	return MSC_INST(dev)->usbdisk_created ? 1 : 0;
+}
+
+/* Ask a storage device without a disk node once more, with the start-up's
+ * steps (usb_msc_test_unit_ready), and make its node once it is ready.
+ * Returns 1 with a node, 0 not ready yet, -1 detached: then dev is freed. */
+int usb_msc_retry_disk(usbdev_t *dev)
+{
+	int state = usb_msc_disk_state(dev);
+	if (state != 0)
+		return state;
+	MSC_INST(dev)->wait_tries++;
+	switch (usb_msc_test_unit_ready(dev)) {
+	case USB_MSC_READY:
+		usb_msc_create_disk(dev);
+		return 1;
+	case USB_MSC_DETACHED:
+		return -1;
+	default:
+		break;
+	}
+	/* The start-up sends START UNIT only after a ready answer, so a disk
+	 * that waits to be told to start (sense 02/04/02) would never be
+	 * ready. Send it here, for the next try. */
+	if (spin_up(dev) == MSC_COMMAND_DETACHED)
+		return -1;
+	return 0;
+}
+
+int usb_msc_ud_index(usbdev_t *dev)
+{
+	return usb_msc_disk_state(dev) == 1 ? MSC_INST(dev)->ud_index : -1;
+}
+
+static unsigned int apm_be16(const u8 *p)
+{
+	return ((unsigned int)p[0] << 8) | p[1];
+}
+
+static unsigned int apm_be32(const u8 *p)
+{
+	return ((unsigned int)p[0] << 24) | ((unsigned int)p[1] << 16) |
+	       ((unsigned int)p[2] << 8) | p[3];
+}
+
+/* The 32-byte name or type of a map entry, printable. */
+static void apm_text(char *out, const u8 *in)
+{
+	unsigned int i;
+	for (i = 0; i < 32 && in[i]; i++)
+		out[i] = in[i] >= 32 && in[i] < 127 ? in[i] : '?';
+	out[i] = 0;
+}
+
+/* The 512 bytes at offset (a multiple of 512) through a block of the disk's
+ * own size. Returns NULL if the read failed: then dev may be freed. */
+static const u8 *apm_read(usbdev_t *dev, unsigned int offset, u8 *block)
+{
+	unsigned int bs = MSC_INST(dev)->blocksize;
+	if (readwrite_blocks(dev, offset / bs, 1, cbw_direction_data_in, block))
+		return NULL;
+	return block + offset % bs;
+}
+
+#define APM_SIGNATURE 0x504d	/* "PM" */
+#define APM_SHOWN 16
+
+/* Look at a disk once: does it hold an Apple partition map, by the test
+ * mac-parts makes (packages/mac-parts.c, macparts_open), and if so, list
+ * its entries on the screen. Returns the entry count (> 0), 0 for none,
+ * -1 if a read failed: then dev may be detached and freed. */
+int usb_msc_apple_map(usbdev_t *dev)
+{
+	usbmsc_inst_t *msc;
+	unsigned int bs, map_bs, count, i;
+	const u8 *p;
+	u8 *block;
+	char type[33], name[33];
+
+	if (usb_msc_disk_state(dev) != 1)
+		return 0;
+	msc = MSC_INST(dev);
+	if (msc->map_entries != -2)
+		return msc->map_entries;
+	bs = msc->blocksize;
+	msc->map_entries = 0;
+	if (bs < 512 || bs % 512)
+		return 0;
+	block = malloc(bs);
+	if (!block)
+		return 0;
+	/* The map's block size from block 0; a map in 512-byte blocks is also
+	 * taken when block 0 says otherwise (mac-parts does the same). */
+	if (!(p = apm_read(dev, 0, block)))
+		goto failed;
+	map_bs = apm_be16(p + 2);
+	if (map_bs != 512) {
+		if (!(p = apm_read(dev, 512, block)))
+			goto failed;
+		if (apm_be16(p) == APM_SIGNATURE)
+			map_bs = 512;
+	}
+	if (map_bs < 512 || map_bs > 4096 || map_bs % 512)
+		goto none;
+	if (!(p = apm_read(dev, map_bs, block)))
+		goto failed;
+	if (apm_be16(p) != APM_SIGNATURE)
+		goto none;
+	count = apm_be32(p + 4);	/* pmMapBlkCnt */
+	if (!count)
+		count = 1;
+	if (count > 1024)
+		count = 1024;
+	msc->map_entries = count;
+	printk("Apple partition map on ud%d: %u entries, %u-byte blocks\n",
+	       msc->ud_index, count, map_bs);
+	for (i = 1; i <= count && i <= APM_SHOWN; i++) {
+		unsigned int start, length;
+		if (i > 1 && !(p = apm_read(dev, i * map_bs, block)))
+			goto failed;
+		if (apm_be16(p) != APM_SIGNATURE) {
+			printk("  %u: no entry signature\n", i);
+			break;
+		}
+		start = apm_be32(p + 8);
+		length = apm_be32(p + 12);
+		apm_text(name, p + 16);
+		apm_text(type, p + 48);
+		printk("  %u: %s \"%s\" at %u, %u blocks (%u MiB)\n", i, type,
+		       name, start, length,
+		       (unsigned int)(((uint64_t)length * map_bs) >> 20));
+	}
+	if (count > APM_SHOWN)
+		printk("  (%u entries not shown)\n", count - APM_SHOWN);
+none:
+	free(block);
+	return msc->map_entries;
+failed:
+	/* dev and msc may be freed now. */
+	free(block);
+	printk("USB storage: read failed while looking for a partition map\n");
+	return -1;
 }
 
 static void

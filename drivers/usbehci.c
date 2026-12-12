@@ -5,6 +5,9 @@
  * Scope: directly attached high-speed storage. Low/full-speed root devices
  * are handed to companions. Periodic transfers and hub TTs are not supported.
  * All DMA objects occupy private 128-byte cache lines on Xenon.
+ *
+ * Branch firmware/lgr-usbwait adds the disk wait at the end of this file:
+ * for test files only, never a default.
  */
 #include "config.h"
 #include <asm/io.h>
@@ -54,6 +57,9 @@ typedef struct {
     struct ehci_qh *qh;
     struct ehci_td *td;
     u8 *buffer;
+    u32 seen;          /* Ports with a device, handled by attach_port. */
+    u32 late;          /* Of those, ports plugged in during the disk wait. */
+    u8 tries[16];      /* The disk wait's tries per late port. */
 } ehci_t;
 
 static u32 rd(ehci_t *e, unsigned int offset)
@@ -288,6 +294,43 @@ static void release_unsupported(hci_t *c, int port, int address)
     mdelay(100);
     printk("EHCI port %d: unsupported device handed to OHCI\n", port + 1);
 }
+/* Reset the port and enumerate its device: the start-up scan's steps, also
+ * used by the disk wait. Returns the device's address, or -1. */
+static int attach_port(hci_t *c, int port)
+{
+    ehci_t *e = c->instance;
+    u32 status = rd(e, PORT + 4 * port);
+    int address;
+    if (!(status & 1) || (status & OWNER)) return -1;
+    e->seen |= 1U << port;
+    if ((status & (3 << 10)) == (1 << 10)) {
+        port_write(e, port, 0, OWNER);
+        return -1;
+    }
+    port_write(e, port, 1 << 2, 1 << 8);
+    mdelay(50);
+    port_write(e, port, 1 << 8, 0);
+    if (wait_bits(e, PORT + 4 * port, 1 << 8, 0)) {
+        printk("EHCI port %d: reset timeout\n", port + 1);
+        return -1;
+    }
+    mdelay(20);
+    status = rd(e, PORT + 4 * port);
+    if (!(status & 1)) return -1;
+    if (!(status & 4)) {
+        port_write(e, port, 0, OWNER);
+        printk("EHCI port %d: handed to OHCI\n", port + 1);
+        return -1;
+    }
+    printk("EHCI port %d: high-speed device\n", port + 1);
+    address = usb_attach_device(c, 0, port + 1, HIGH_SPEED);
+    if (address < 0) {
+        printk("EHCI port %d: enumeration failed\n", port + 1);
+        return -1;
+    }
+    release_unsupported(c, port, address);
+    return c->devices[address] ? address : -1;
+}
 int ob_usb_ehci_init(const char *path, uint32_t pci)
 {
     u32 bar = pci_config_read32(pci, PCI_BASE_ADDR_0) & ~15U;
@@ -329,34 +372,187 @@ int ob_usb_ehci_init(const char *path, uint32_t pci)
         if (params & (1 << 4)) port_write(e, port, 0, 1 << 12);
     mdelay(100);
     printk("EHCI %08x: %u ports, direct high-speed storage enabled\n", bar, e->ports);
-    for (port = 0; port < e->ports; port++) {
-        u32 status = rd(e, PORT + 4 * port);
-        if (!(status & 1) || (status & OWNER)) continue;
-        if ((status & (3 << 10)) == (1 << 10)) {
-            port_write(e, port, 0, OWNER);
+    for (port = 0; port < e->ports; port++)
+        attach_port(c, port);
+    return 0;
+}
+
+/*
+ * The disk wait (branch firmware/lgr-usbwait; test files only, never a
+ * default). XeLL tests a USB disk once, at its start, and a disk that fails
+ * that test stops XeLL's reads from every USB device. So the owner starts
+ * with the boot stick alone and plugs the disk in when this asks for it,
+ * after XeLL has handed over. Called once, after the start-up scan
+ * (ob_usb_init_pending). The wait ends when a disk with an Apple partition
+ * map has a node, or after DISK_WAIT_SECONDS; then the start goes on as
+ * before.
+ *
+ * Ports that had a device at the start-up scan (the stick) are never reset
+ * here; their devices only get the map test, which reads up to three
+ * blocks. Nothing is ever written.
+ */
+#define DISK_WAIT_SECONDS 120
+#define DISK_WAIT_STEP 10        /* seconds between the count's lines */
+#define DISK_WAIT_PORT_TRIES 3   /* enumerations of a late port */
+
+extern hci_t *usb_hcs;
+extern unsigned long timer_freq;
+unsigned long long _get_ticks(void);  /* arch/ppc/timebase.S */
+
+static unsigned int seconds_since(unsigned long long start)
+{
+    unsigned long long t = _get_ticks() - start;
+    unsigned int s = 0;
+    while (t >= timer_freq && s < 100000) {  /* no 64-bit division */
+        t -= timer_freq;
+        s++;
+    }
+    return s;
+}
+
+static usbdev_t *port_device(hci_t *c, int port)
+{
+    int i;
+    for (i = 1; i < 128; i++)
+        if (c->devices[i] && c->devices[i]->hub == 0 &&
+            c->devices[i]->port == port + 1)
+            return c->devices[i];
+    return NULL;
+}
+
+/* New devices on ports that had none, and ports whose device went away. */
+static void wait_ports(hci_t *c)
+{
+    ehci_t *e = c->instance;
+    int port;
+    for (port = 0; port < (int)e->ports && !e->failed; port++) {
+        u32 bit = 1U << port, status = rd(e, PORT + 4 * port);
+        usbdev_t *dev;
+        if (status & OWNER)
+            continue;                    /* the companion's port */
+        if (e->seen & bit) {
+            if (!(status & 1)) {
+                e->seen &= ~bit;
+                e->late &= ~bit;
+                dev = port_device(c, port);
+                printk("Disk wait: EHCI %08x port %d: device gone\n",
+                       c->reg_base, port + 1);
+                if (dev && usb_msc_disk_state(dev) != 1)
+                    usb_detach_device(c, dev->address);
+            } else if ((e->late & bit) && !port_device(c, port) &&
+                       e->tries[port] < DISK_WAIT_PORT_TRIES) {
+                e->tries[port]++;
+                printk("Disk wait: EHCI %08x port %d: enumerating again (try %d)\n",
+                       c->reg_base, port + 1, e->tries[port] + 1);
+                mdelay(500);
+                attach_port(c, port);
+            }
             continue;
         }
-        port_write(e, port, 1 << 2, 1 << 8);
-        mdelay(50);
-        port_write(e, port, 1 << 8, 0);
-        if (wait_bits(e, PORT + 4 * port, 1 << 8, 0)) {
-            printk("EHCI port %d: reset timeout\n", port + 1);
+        if (!(status & 1))
             continue;
-        }
-        mdelay(20);
-        status = rd(e, PORT + 4 * port);
-        if (!(status & 1)) continue;
-        if (!(status & 4)) {
-            port_write(e, port, 0, OWNER);
-            printk("EHCI port %d: handed to OHCI\n", port + 1);
+        mdelay(100);                     /* debounce, USB 2.0 7.1.7.3 */
+        if (!(rd(e, PORT + 4 * port) & 1))
             continue;
+        port_write(e, port, 0, 1 << 1);  /* clear its connect change */
+        e->late |= bit;
+        e->tries[port] = 0;
+        printk("Disk wait: EHCI %08x port %d: device plugged in\n",
+               c->reg_base, port + 1);
+        attach_port(c, port);
+    }
+}
+
+/* Storage that enumerated but had no ready disk: ask it again. */
+static void wait_ready(hci_t *c)
+{
+    int i;
+    for (i = 1; i < 128; i++) {
+        usbdev_t *dev = c->devices[i];
+        unsigned int tries;
+        if (!dev || usb_msc_disk_state(dev) != 0)
+            continue;
+        tries = MSC_INST(dev)->wait_tries;
+        if (!(tries & (tries - 1)))      /* 1st, 2nd, 3rd, 5th, 9th, ... */
+            printk("Disk wait: USB storage at EHCI address %d not ready; "
+                   "asking again (try %u)\n", i, tries + 1);
+        usb_msc_retry_disk(dev);         /* may free dev */
+    }
+}
+
+/* A disk with a node and an Apple partition map, listed when found. */
+static int wait_found(unsigned long long start, int waited)
+{
+    hci_t *c;
+    int i;
+    for (c = usb_hcs; c; c = c->next) {
+        if (c->type != EHCI)
+            continue;
+        for (i = 1; i < 128; i++) {
+            usbdev_t *dev = c->devices[i];
+            device_descriptor_t *dd;
+            int ud, entries;
+            if (!dev || usb_msc_disk_state(dev) != 1 ||
+                MSC_INST(dev)->map_entries != -2)
+                continue;
+            dd = (void *)dev->descriptor;
+            ud = usb_msc_ud_index(dev);
+            entries = usb_msc_apple_map(dev);  /* may free dev */
+            if (entries <= 0) {
+                if (!entries)
+                    printk("Disk wait: ud%d (%04x:%04x) has no Apple partition map\n",
+                           ud, __le16_to_cpu(dd->idVendor),
+                           __le16_to_cpu(dd->idProduct));
+                continue;
+            }
+            printk("Disk wait: ud%d is %04x:%04x on EHCI %08x port %d, found after %u s%s\n",
+                   ud, __le16_to_cpu(dd->idVendor), __le16_to_cpu(dd->idProduct),
+                   c->reg_base, dev->port, waited ? seconds_since(start) : 0,
+                   waited ? "" : " (no wait)");
+            if (ud != 1)
+                printk("Disk wait: mac-boot boots ud1, and this disk is ud%d\n", ud);
+            return 1;
         }
-        printk("EHCI port %d: high-speed device\n", port + 1);
-        int address = usb_attach_device(c, 0, port + 1, HIGH_SPEED);
-        if (address < 0)
-            printk("EHCI port %d: enumeration failed\n", port + 1);
-        else
-            release_unsupported(c, port, address);
     }
     return 0;
+}
+
+void ob_usb_ehci_wait_for_disk(void)
+{
+    unsigned long long start, now, limit, next;
+    unsigned int shown = 0;
+    hci_t *c;
+    int ehci = 0;
+    for (c = usb_hcs; c; c = c->next)
+        ehci += c->type == EHCI;
+    start = _get_ticks();
+    if (!ehci || wait_found(start, 0))
+        return;
+    printk("Disk wait: waiting for a USB disk with an Apple partition map: plug it in now\n");
+    limit = start + (unsigned long long)DISK_WAIT_SECONDS * timer_freq;
+    next = start;
+    for (;;) {
+        now = _get_ticks();
+        if (now >= limit)
+            break;
+        if (now >= next) {
+            while (now >= next) {
+                shown += DISK_WAIT_STEP;
+                next = start + (unsigned long long)shown * timer_freq;
+            }
+            printk("Disk wait: %u s left\n",
+                   DISK_WAIT_SECONDS - (shown - DISK_WAIT_STEP));
+        }
+        for (c = usb_hcs; c; c = c->next)
+            if (c->type == EHCI)
+                wait_ports(c);
+        for (c = usb_hcs; c; c = c->next)
+            if (c->type == EHCI)
+                wait_ready(c);
+        if (wait_found(start, 1))
+            return;
+        mdelay(100);
+    }
+    printk("Disk wait: no disk with an Apple partition map in %u s; going on\n",
+           DISK_WAIT_SECONDS);
 }
