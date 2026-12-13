@@ -4,7 +4,7 @@ This experimental fork of [osx360/openbios](https://github.com/osx360/openbios) 
 
 ## Where the project stands
 
-State on 2026-12-13. Upstream's Xbox 360 port dates from June to October 2026. This fork added its firmware work between 2026-11-14 and 2026-11-23, and two more changes on this branch on 2026-12-05 and 2026-12-06 (the low-load file and the eject start fix). Work for a first start of Mac OS X Leopard is going on in branches named `firmware/*`; none of it is on this branch yet. On 2026-12-13 it led to the first start of Leopard's kernel on the console. Tiger runs on this firmware on one processor, which is the standard; more than one processor ends in a stop of the console after minutes to hours (see the [drivers page](https://github.com/blub3/osx360-drivers#the-open-problem-more-than-one-processor)).
+State on 2026-12-13. Upstream's Xbox 360 port dates from June to October 2026. This fork added its firmware work between 2026-11-14 and 2026-11-23, and two more changes on this branch on 2026-12-05 and 2026-12-06 (the low-load file and the eject start fix). Work for a first start of Mac OS X Leopard is going on in branches named `firmware/*`; none of it is on this branch yet. On 2026-12-13 it led to the first start of Leopard's kernel on the console and, in the evening, to Leopard's desktop (test firmware from a `firmware/*` branch, with the drivers' test archive). Tiger runs on this firmware on one processor, which is the standard; more than one processor ends in a stop of the console after minutes to hours (see the [drivers page](https://github.com/blub3/osx360-drivers#the-open-problem-more-than-one-processor)).
 
 | Area | State | Last shown on the console |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ State on 2026-12-13. Upstream's Xbox 360 port dates from June to October 2026. T
 | Keyboard through OHCI fallback | Works with the tested wired keyboard. | 2026-11-14 |
 | Waiting for a USB disk plugged in after XeLL | In test, on a `firmware/*` branch. Tiger started from an SSD plugged in at that moment. The length of the wait was not recorded. | 2026-12-13 |
 | Command blocks to USB disks | **In test, ran once.** Every USB disk command went out with a wrong length byte: a bit-field that the PowerPC compiler places in the byte's high bits. The SSD and the boot stick tolerate it; the Leopard disk's USB bridge did not. With it corrected, in test firmware on `firmware/*` branches, the firmware read the Leopard disk, and also the stick and the SSD (Tiger started, health check passed). The same bug is in every firmware file of this branch. | 2026-12-13 |
-| Leopard start | **In test, ran once.** On 2026-12-13 BootX loaded Leopard's kernel (Darwin 9.8.0, Mac OS X 10.5.8) from the Leopard disk. The project's platform, screen and sensor drivers start under it. It stops at "Still waiting for root device", because Apple's USB 2.0 driver reports an error on both controllers: no user space, no network. Files that show AltiVec to Leopard are built and have not run. | 2026-12-13 |
+| Leopard start | **In test: Leopard reached its desktop once.** On 2026-12-13 BootX loaded Leopard's kernel (Darwin 9.8.0, Mac OS X 10.5.8) from the Leopard disk at 08:32 with a test firmware; that run stopped at "Still waiting for root device". Later the same day Leopard found its root disk, and in the evening, with the drivers' test archive `lap1` (which among other things emulates AltiVec instructions in the kernel), it reached its desktop: login at the console at 21:38, one processor, software graphics. The test firmware of that run is built from the branch `firmware/lgx1-usbstall`, which is not on this branch. Leopard is slow (272 MB for the system, heavy paging) and not usable day to day yet. The network works under Leopard with the project's Ethernet driver; that is the drivers' part, see the [drivers page](https://github.com/blub3/osx360-drivers). | 2026-12-13 |
 | Settings kept across restarts | **Open.** The firmware's NVRAM is in RAM only; the console has no boot arguments of its own. | – |
 | USB hubs at high speed, hot plug, UAS | **Open.** Outside the implemented path. | – |
 | Installing Tiger from DVD onto the USB SSD | **Open.** The installer sees and formats the SSD, but rejected it as a target ("cannot start up from this volume"). The cause is not established. | – |
@@ -30,10 +30,11 @@ Newest first.
 
 | Date | Milestone |
 | --- | --- |
+| 2026-12-13 | **Leopard reached its desktop on the Xbox 360 for the first time** (login at the console, 21:38), with a test firmware built from `firmware/lgx1-usbstall` and the drivers' test archive `lap1`. One processor, software graphics, slow. Its Ethernet works with the project's driver ([drivers page](https://github.com/blub3/osx360-drivers)). Not usable day to day yet. In test; one start; the firmware is not on this branch. |
 | 2026-12-13 | **Leopard's kernel started on the Xbox 360 for the first time** (08:32). The firmware read the Leopard disk once its USB command blocks carried the right length byte, and BootX loaded the kernel. It stops at "Still waiting for root device". In test, on the branches `firmware/lgx1-usbstall` and `firmware/lgx-usbstall`; the fix is not on this branch yet. |
 | 2026-12-13 | The cause of the stop at the Leopard disk (earlier the same morning: a USB transfer error after the firmware found the disk) is found: a wrong length byte in every command block, in all firmware files so far. Tiger on the corrected firmware read the stick and the SSD. |
 | 2026-12-13 | A firmware that waits up to 120 s for a USB disk plugged in after XeLL. XeLL stopped when the Leopard disk was already on the bus (2026-12-12), so the disk has to come later. Tiger started from an SSD plugged in at that moment. In test, on the branches `firmware/lgr-usbwait` and `firmware/lgr1-usbwait`. |
-| 2026-12-12 | A build that hands `-v` (verbose boot) to the kernel through a settings slot in the firmware file started Tiger and showed the boot text. Builds that show AltiVec to Leopard exist and have not run. |
+| 2026-12-12 | A build that hands `-v` (verbose boot) to the kernel through a settings slot in the firmware file started Tiger and showed the boot text. Builds that show AltiVec to Leopard exist. |
 | 2026-12-06 | The eject start's stop is fixed: the interrupt controller's page stays mapped. Four eject starts and one dashboard start booted to the desktop; the health check passed on the first eject start and on the dashboard start. [Record](Documentation/xbox360/xell-low-load.md) |
 | 2026-12-05 | The low-load copy: newer XeLL builds refuse the firmware as built, because it loads at `0x07E00000`. The copy loads at `0x02800000` and runs at the same address. It booted Mac OS X from both XeLL builds. [Record](Documentation/xbox360/xell-low-load.md) |
 | 2026-11-23 | Scanout buffers for queued VBlank flips; the WindowServer test firmware released. |
@@ -55,6 +56,7 @@ gantt
     section Firmware on test branches
     Waiting for a USB disk and Leopard files :active, 2026-12-11, 2026-12-13
     First Leopard kernel start               :milestone, 2026-12-13, 0d
+    Leopard at the desktop                   :milestone, 2026-12-13, 0d
 ```
 
 | Effort up to 2026-12-13 | |
