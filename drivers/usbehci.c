@@ -14,6 +14,7 @@
 #include <libopenbios/bindings.h>
 #include <libopenbios/ofmem.h>
 #include "libc/byteorder.h"
+#include "libc/vsprintf.h"
 #include "drivers/usb.h"
 #include "usb.h"
 #include "pci.h"
@@ -60,7 +61,16 @@ typedef struct {
     u32 seen;          /* Ports with a device, handled by attach_port. */
     u32 late;          /* Of those, ports plugged in during the disk wait. */
     u8 tries[16];      /* The disk wait's tries per late port. */
+    u32 fail_token;    /* The last failed transfer's token, and where: */
+    int fail_where;    /* address << 8 | endpoint; repeats are counted. */
+    unsigned int fail_same;
 } ehci_t;
+
+/* How long a transfer may stay active. A storage device may hold its status
+ * while its disk spins up (Linux waits for it up to the SCSI command's
+ * timeout); control transfers keep the 2 s they always had. */
+#define CONTROL_TIMEOUT_MS 2000
+#define BULK_TIMEOUT_MS 10000
 
 static u32 rd(ehci_t *e, unsigned int offset)
 {
@@ -115,6 +125,7 @@ static int transfer(usbdev_t *dev, int endpoint, int packet, int pid,
     struct ehci_td *td = e->td;
     u32 address, token = ACTIVE;
     int i, result = -1;
+    int limit = (endpoint & 15) ? BULK_TIMEOUT_MS : CONTROL_TIMEOUT_MS;
     if (e->failed || size < 0 || size > BUFFER_SIZE || packet <= 0)
         return -1;
     if (!e->traced) printk("EHCI first transfer: preparing DMA\n");
@@ -146,7 +157,7 @@ static int transfer(usbdev_t *dev, int endpoint, int packet, int pid,
     if (wait_bits(e, STS, ASS, ASS))
         goto stop;
     if (!e->traced) printk("EHCI first transfer: polling completion\n");
-    for (i = 0; i < 2000; i++) {
+    for (i = 0; i < limit; i++) {
         invalidate(td, sizeof(*td));
         token = __le32_to_cpu(td->token);
         if (!(token & ACTIVE))
@@ -170,9 +181,24 @@ stop:
         invalidate(e->buffer, BUFFER_SIZE);
         memcpy(data, e->buffer, result);
     }
-    if (result < 0)
-        printk("EHCI %08x address %d ep %d: transfer failed token=%08x\n",
-               dev->controller->reg_base, dev->address, endpoint, token);
+    if (result < 0) {
+        /* The same failure again is counted, not printed: the screen has
+         * room for about 90 lines and clears when full. */
+        int where = dev->address << 8 | (endpoint & 0xff);
+        if (where == e->fail_where && token == e->fail_token) {
+            e->fail_same++;
+            if (!(e->fail_same & (e->fail_same - 1)))  /* 2, 3, 5, 9, 17, ... */
+                printk("EHCI %08x address %d ep %d: token=%08x again (%u times)\n",
+                       dev->controller->reg_base, dev->address, endpoint,
+                       token, e->fail_same + 1);
+        } else {
+            e->fail_where = where;
+            e->fail_token = token;
+            e->fail_same = 0;
+            printk("EHCI %08x address %d ep %d: transfer failed token=%08x\n",
+                   dev->controller->reg_base, dev->address, endpoint, token);
+        }
+    }
     if (!e->traced) printk("EHCI first transfer: result=%d\n", result);
     e->traced = 1;
     return result;
@@ -394,6 +420,8 @@ int ob_usb_ehci_init(const char *path, uint32_t pci)
 #define DISK_WAIT_SECONDS 120
 #define DISK_WAIT_STEP 10        /* seconds between the count's lines */
 #define DISK_WAIT_PORT_TRIES 3   /* enumerations of a late port */
+#define DISK_WAIT_AFTER_PLUG 60  /* a disk plugged in late gets at least this */
+#define DISK_WAIT_MAX 240        /* and the wait never takes longer */
 
 extern hci_t *usb_hcs;
 extern unsigned long timer_freq;
@@ -408,6 +436,29 @@ static unsigned int seconds_since(unsigned long long start)
         s++;
     }
     return s;
+}
+
+/* Seconds until when, rounded up. */
+static unsigned int seconds_until(unsigned long long when)
+{
+    unsigned long long now = _get_ticks();
+    unsigned int s = 0;
+    if (when <= now)
+        return 0;
+    when -= now;
+    while (when && s < 100000) {         /* no 64-bit division */
+        when = when > timer_freq ? when - timer_freq : 0;
+        s++;
+    }
+    return s;
+}
+
+/* A plug or a port reset during the wait: the disk gets its time. */
+static unsigned long long wait_extend;
+static void extend_wait(void)
+{
+    wait_extend = _get_ticks() +
+                  (unsigned long long)DISK_WAIT_AFTER_PLUG * timer_freq;
 }
 
 static usbdev_t *port_device(hci_t *c, int port)
@@ -445,6 +496,7 @@ static void wait_ports(hci_t *c)
                 printk("Disk wait: EHCI %08x port %d: enumerating again (try %d)\n",
                        c->reg_base, port + 1, e->tries[port] + 1);
                 mdelay(500);
+                extend_wait();
                 attach_port(c, port);
             }
             continue;
@@ -459,23 +511,45 @@ static void wait_ports(hci_t *c)
         e->tries[port] = 0;
         printk("Disk wait: EHCI %08x port %d: device plugged in\n",
                c->reg_base, port + 1);
+        extend_wait();
         attach_port(c, port);
     }
 }
 
-/* Storage that enumerated but had no ready disk: ask it again. */
+/* Storage that enumerated but had no ready disk: ask it again. A device on
+ * a late port whose status phase failed even after reset recovery gets a
+ * port reset instead: it is detached here, and wait_ports enumerates its
+ * port again (up to DISK_WAIT_PORT_TRIES times). */
 static void wait_ready(hci_t *c)
 {
+    ehci_t *e = c->instance;
     int i;
     for (i = 1; i < 128; i++) {
         usbdev_t *dev = c->devices[i];
+        usbmsc_inst_t *msc;
         unsigned int tries;
+        char why[24] = "";
+        int port;
         if (!dev || usb_msc_disk_state(dev) != 0)
             continue;
-        tries = MSC_INST(dev)->wait_tries;
+        msc = MSC_INST(dev);
+        port = dev->hub == 0 ? dev->port - 1 : -1;
+        if (msc->transport_failed && port >= 0 && port < 16 &&
+            (e->late & (1U << port)) && e->tries[port] < DISK_WAIT_PORT_TRIES) {
+            printk("Disk wait: USB storage at EHCI address %d: transport "
+                   "failed; resetting port %d\n", i, port + 1);
+            usb_detach_device(c, i);
+            continue;
+        }
+        if (msc->transport_failed)
+            snprintf(why, sizeof(why), " (transport failed)");
+        else if (msc->sense[0])
+            snprintf(why, sizeof(why), " (sense %x/%02x/%02x)",
+                     msc->sense[0], msc->sense[1], msc->sense[2]);
+        tries = msc->wait_tries;
         if (!(tries & (tries - 1)))      /* 1st, 2nd, 3rd, 5th, 9th, ... */
-            printk("Disk wait: USB storage at EHCI address %d not ready; "
-                   "asking again (try %u)\n", i, tries + 1);
+            printk("Disk wait: USB storage at EHCI address %d not ready%s; "
+                   "asking again (try %u)\n", i, why, tries + 1);
         usb_msc_retry_disk(dev);         /* may free dev */
     }
 }
@@ -529,9 +603,16 @@ void ob_usb_ehci_wait_for_disk(void)
     if (!ehci || wait_found(start, 0))
         return;
     printk("Disk wait: waiting for a USB disk with an Apple partition map: plug it in now\n");
-    limit = start + (unsigned long long)DISK_WAIT_SECONDS * timer_freq;
+    wait_extend = 0;
     next = start;
     for (;;) {
+        /* 120 s, or 60 s after the last plug or port reset; never more
+         * than 240 s. */
+        limit = start + (unsigned long long)DISK_WAIT_SECONDS * timer_freq;
+        if (wait_extend > limit)
+            limit = wait_extend;
+        if (limit > start + (unsigned long long)DISK_WAIT_MAX * timer_freq)
+            limit = start + (unsigned long long)DISK_WAIT_MAX * timer_freq;
         now = _get_ticks();
         if (now >= limit)
             break;
@@ -540,8 +621,7 @@ void ob_usb_ehci_wait_for_disk(void)
                 shown += DISK_WAIT_STEP;
                 next = start + (unsigned long long)shown * timer_freq;
             }
-            printk("Disk wait: %u s left\n",
-                   DISK_WAIT_SECONDS - (shown - DISK_WAIT_STEP));
+            printk("Disk wait: %u s left\n", seconds_until(limit));
         }
         for (c = usb_hcs; c; c = c->next)
             if (c->type == EHCI)
@@ -554,5 +634,5 @@ void ob_usb_ehci_wait_for_disk(void)
         mdelay(100);
     }
     printk("Disk wait: no disk with an Apple partition map in %u s; going on\n",
-           DISK_WAIT_SECONDS);
+           seconds_since(start));
 }

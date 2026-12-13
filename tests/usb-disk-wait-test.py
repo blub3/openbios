@@ -5,10 +5,16 @@ Part 1 runs usbehci.c's attach_port and the disk wait against a model of the
 EHCI root ports with devices plugged in and pulled out on a time line.
 Part 2 runs usbmsc.c's readiness steps, the retry and the Apple partition
 map test against scripted SCSI answers and disk images.
+Part 3 runs usbmsc.c's whole Bulk-Only transport (CBW, data, CSW, clear
+halt, reset recovery, REQUEST SENSE) and usb.c's clear_stall against a
+model of a USB-SATA bridge: strict about the CBW (Bulk-Only Transport
+6.2, 6.6.1), with data toggles, halts, a disk that spins up, and the
+faults seen or suspected on the Xbox (W2 of queue 68, 2026-12-13).
 No hardware claim: registers, time, transfers and the device tree are
 replaced for the host. Run: python3 tests/usb-disk-wait-test.py
 """
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -75,7 +81,7 @@ typedef struct __attribute__((packed)) {
        bNumEndpoints, bInterfaceClass, bInterfaceSubClass, bInterfaceProtocol,
        iInterface;
 } interface_descriptor_t;
-typedef struct { int created, ud_index, map_entries; unsigned int wait_tries; } usbmsc_inst_t;
+typedef struct { int created, ud_index, map_entries; unsigned int wait_tries, resets; u8 transport_failed, sense[3]; } usbmsc_inst_t;
 #define MSC_INST(dev) ((usbmsc_inst_t *)(dev)->data)
 /* A big-endian firmware reads little-endian descriptors through this. */
 #define __le16_to_cpu(x) ((u16)(x))
@@ -117,6 +123,7 @@ typedef struct {
     long ready;                  /* ms when its disk answers ready */
     int map;                     /* Apple map entries, 0 none */
     int enum_fails;              /* enumerations that fail first */
+    int transport_fails;         /* enumerations whose device fails its transport */
     int detach_on_retry;         /* a retry detaches it */
     u16 vid, pid;
     /* register state and counters */
@@ -219,7 +226,11 @@ int usb_attach_device(hci_t *c, int hub, int port1, int speed)
     if (p->storage) {                 /* usb_msc_init's readiness steps */
         d->data = calloc(1, sizeof(usbmsc_inst_t));
         MSC_INST(d)->ud_index = -1; MSC_INST(d)->map_entries = -2;
-        if (p->ready <= ms() + 5000) {
+        if (p->transport_fails > 0) {  /* two reset recoveries, given up */
+            p->transport_fails--;
+            MSC_INST(d)->transport_failed = 1;
+            mdelay(12000);
+        } else if (p->ready <= ms() + 5000) {
             if (p->ready > ms()) now_us = (unsigned long long)p->ready * 1000;
             make_disk(d);
         } else
@@ -236,6 +247,10 @@ int usb_msc_retry_disk(usbdev_t *d)
 {
     port_t *p = dev_port(d);
     MSC_INST(d)->wait_tries++;
+    if (MSC_INST(d)->transport_failed) {  /* fails again */
+        mdelay(12000);
+        return 0;
+    }
     if (p->detach_on_retry) {
         usb_detach_device(d->controller, d->address);
         return -1;
@@ -317,12 +332,15 @@ static long found_after(void)
 }
 static void check_count_lines(int expect)
 {
-    /* "N s left" lines strictly falling, multiples of ten, from 120. */
+    /* "N s left" lines: the seconds to the wait's end, at most 240. With
+     * nothing plugged in (expect >= 0) they fall by ten from 120; a plug
+     * moves the end (60 s after it), and a blocking retry shows less. */
     int n = 0, last = 130;
     for (const char *p = log_text; (p = strstr(p, "Disk wait: ")); p++) {
         int s;
         if (sscanf(p, "Disk wait: %d s left", &s) == 1) {
-            assert(s < last && s % 10 == 0 && s > 0 && s <= 120);
+            assert(s > 0 && s <= 240);
+            if (expect >= 0) assert(s < last && s % 10 == 0 && s <= 120);
             last = s; n++;
         }
     }
@@ -452,6 +470,42 @@ int main(void)
     startup(); ob_usb_ehci_wait_for_disk();
     CHECK(P[0][2].resets == 1 && P[0][2].attaches == 1 && ms() >= 120000);
     printf("case 12: start-up port left as it was\n");
+
+    /* 13. A disk whose transport fails after reset recovery, twice: its
+     *     port is reset and enumerated again; the third time it works. */
+    unplugged(); boot(); stick();
+    plug(1, 2, 10000, HIGH_SPEED, 1, 0, 3, 0x0bda, 0x9201);
+    P[1][2].transport_fails = 2;
+    startup(); ob_usb_ehci_wait_for_disk();
+    CHECK(count("transport failed; resetting port 3\n") == 2);
+    CHECK(count("enumerating again (try 2)") == 1 && count("enumerating again (try 3)") == 1);
+    CHECK(P[1][2].resets == 3 && P[1][2].attaches == 3);
+    CHECK(found_after() >= 30 && found_after() <= 40);
+    check_count_lines(-1);
+    printf("case 13: two port resets after failed transports, found after %ld s\n",
+           found_after());
+
+    /* 14. Plugged in at 115 s, ready at 140 s: the wait gives it 60 s
+     *     after the plug (before this branch it ended at 120 s). */
+    unplugged(); boot(); stick();
+    plug(1, 2, 115000, HIGH_SPEED, 1, 140000, 3, 0x0bda, 0x9201);
+    startup(); ob_usb_ehci_wait_for_disk();
+    CHECK(found_after() >= 139 && found_after() <= 150);
+    check_count_lines(-1);
+    printf("case 14: plugged in at 115 s, found after %ld s\n", found_after());
+
+    /* 15. A transport that never works, plugged in at 100 s: three port
+     *     resets, then retries until 60 s after the last one; never more
+     *     than 240 s (a running round may end later). */
+    unplugged(); boot(); stick();
+    plug(1, 2, 100000, HIGH_SPEED, 1, 0, 3, 0x0bda, 0x9201);
+    P[1][2].transport_fails = 1000;
+    startup(); ob_usb_ehci_wait_for_disk();
+    CHECK(count("resetting port 3") == 3 && P[1][2].attaches == 4);
+    CHECK(count("not ready (transport failed); asking again (try 1)") == 1);
+    CHECK(count("; going on") == 1 && ms() >= 190000 && ms() < 252000);
+    check_count_lines(-1);
+    printf("case 15: transport never works: gave up at %ld ms\n", ms());
 
     boot();
     puts("disk wait tests passed");
@@ -740,3 +794,367 @@ int main(void)
 '''
 
 run('msc-wait', msc_pre + msc_src + msc_test)
+
+# ---------------------------------------------------------------- part 3
+usb_c = (root / 'drivers/usb.c').read_text()
+bulk_timeout = int(re.search(r'#define BULK_TIMEOUT_MS (\d+)', ehci).group(1))
+bot_src_a = cut(msc, 'const int DEV_RESET = 0xff;', '//\n// OpenBIOS interface functions.')
+bot_src_b = (cut(msc, 'void usb_msc_force_init(usbdev_t *dev, u32 quirks)',
+                 '/*\n * For the disk wait (usbehci.c') +
+             cut(msc, '/* -1: not a storage device of this driver;',
+                 'static unsigned int apm_be16('))
+bot_pre = r'''
+#include <assert.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint32_t u32;
+typedef uint16_t u16;
+typedef uint8_t u8;
+typedef int8_t s8;
+#define __cpu_to_le32(x) (x)
+#define __le32_to_cpu(x) (x)
+#define __cpu_to_le16(x) (x)
+#define __be32_to_cpu(x) __builtin_bswap32(x)
+#define __cpu_to_be32(x) __builtin_bswap32(x)
+#define __cpu_to_be16(x) __builtin_bswap16(x)
+#define HOST_TIMEOUT_MS %d     /* usbehci.c's BULK_TIMEOUT_MS */
+#define usb_debug(...) ((void)0)
+static long now_ms;
+static void mdelay(int ms) { now_ms += ms; }
+static void udelay(int us) { (void)us; }
+static char log_text[65536];
+static int printk(const char *fmt, ...)
+{
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    assert(strlen(line) < 100);
+    assert(strlen(log_text) + strlen(line) < sizeof(log_text));
+    strcat(log_text, line);
+    return 0;
+}
+''' % bulk_timeout + cut(usb_h, 'typedef enum { host_to_device = 0', 'typedef enum { OHCI = 0') + r'''
+struct usbdev_hc {
+    int (*bulk)(endpoint_t *ep, int size, u8 *data, int finalize);
+    int (*control)(usbdev_t *dev, direction_t dir, int drlen, void *devreq,
+                   int dlen, u8 *data);
+};
+''' + cut(usb_h, 'static inline unsigned char\ngen_bmRequestType',
+          '/* default "set address" handler */') + \
+    cut(usb_c, 'int\nclear_feature (usbdev_t *dev', '/* returns free address or -1 */') + r'''
+void usb_detach_device(hci_t *c, int a);
+static void usb_msc_destroy(usbdev_t *dev) { free(dev->data); dev->data = 0; }
+static void usb_msc_create_disk(usbdev_t *dev)
+{
+    MSC_INST(dev)->usbdisk_created = 1;
+    MSC_INST(dev)->ud_index = 1;
+}
+'''
+bot_model = r'''
+static void usb_msc_poll(usbdev_t *dev) { (void)dev; }
+
+/* The bridge. */
+typedef struct {
+    int strict;          /* a CBW that is not meaningful: STALL until reset recovery */
+    int old_layout;      /* bytes 13 and 14 as the big-endian bitfields sent them */
+    int no_toggle_reset; /* CLEAR_FEATURE on an endpoint not halted keeps its toggle */
+    int idle_in_stall;   /* an IN with no command: STALL (else NAK) */
+    int need_inquiry;    /* commands before an INQUIRY are not meaningful */
+    long ready_at;       /* ms: before it, 02/04/01 (becoming ready) */
+    long hold_ms;        /* the first command's answer comes this late */
+    int in_halt, out_halt, invalid, in_toggle, out_toggle, phase, inquired;
+    int held, stopped;
+    long hold_until;
+    u8 data[64], csw[13], sense[3], last_cbw[31], start_byte4;
+    int data_len;
+    int cbws, not_meaningful, lost_cbws, bot_resets, clears;
+    int stalls_in, stalls_in_not13, stalls_out, timeouts, cmds[256];
+} bridge_t;
+static bridge_t B;
+static void bridge(void) { memset(&B, 0, sizeof(B)); B.strict = 1; }
+static void port_reset(void)
+{
+    B.in_halt = B.out_halt = B.invalid = B.in_toggle = B.out_toggle = 0;
+    B.phase = 0;
+}
+static int cdb_len(u8 op) { return op == 0x25 || op == 0x28 || op == 0x2a ? 10 : 6; }
+static void sense(u8 k, u8 asc, u8 ascq) { B.sense[0] = k; B.sense[1] = asc; B.sense[2] = ascq; }
+
+static int take_cbw(const u8 *raw, int size)
+{
+    u8 c[31], *cb = c + 15, op;
+    u32 tag, want, residue, sig = 0x53425355;
+    int status = 0, ready;
+    assert(size == 31);
+    memcpy(c, raw, 31);
+    if (B.old_layout) {                  /* bCBWLUN:4, bCBWCBLength:5 on PowerPC */
+        c[13] = (u8)(c[13] << 4);
+        c[14] = (u8)(c[14] << 3);
+    }
+    memcpy(B.last_cbw, c, 31);
+    B.cbws++;
+    op = cb[0];
+    if (memcmp(c, "USBC", 4) || (B.strict && (c[13] != 0 || (c[14] & 0xe0) ||
+        c[14] != cdb_len(op) || (B.need_inquiry && !B.inquired && op != 0x12)))) {
+        B.not_meaningful++;
+        B.invalid = 1;                   /* BOT 6.6.1 */
+        return 0;
+    }
+    B.cmds[op]++;
+    memcpy(&tag, c + 4, 4);
+    memcpy(&want, c + 8, 4);
+    B.data_len = 0;
+    ready = now_ms >= B.ready_at && !B.stopped;
+    switch (op) {
+    case 0x12:
+        memset(B.data, 0, 36);
+        memcpy(B.data + 8, "TOSHIBA MQ01ABD032      ", 24);
+        B.data_len = 36; B.inquired = 1;
+        break;
+    case 0x00:
+        if (!ready) { status = 1; sense(2, 4, B.stopped ? 2 : 1); }
+        break;
+    case 0x03:
+        memset(B.data, 0, 18);
+        B.data[0] = 0x70; B.data[2] = B.sense[0]; B.data[7] = 10;
+        B.data[12] = B.sense[1]; B.data[13] = B.sense[2];
+        B.data_len = 18;
+        sense(0, 0, 0);
+        break;
+    case 0x1b:
+        B.start_byte4 = cb[4];
+        if (cb[4] & 0xf0) { status = 1; sense(5, 0x24, 0); }  /* power condition 8 */
+        else B.stopped = !(cb[4] & 1);
+        break;
+    case 0x25:
+        if (!ready) { status = 1; sense(2, 4, 1); break; }
+        {
+            u32 v[2] = { __builtin_bswap32(624951296 - 1), __builtin_bswap32(512) };
+            memcpy(B.data, v, 8);
+            B.data_len = 8;
+        }
+        break;
+    default:
+        status = 1; sense(5, 0x20, 0);
+    }
+    residue = want > (u32)B.data_len ? want - B.data_len : 0;
+    memcpy(B.csw, &sig, 4); memcpy(B.csw + 4, &tag, 4); memcpy(B.csw + 8, &residue, 4);
+    B.csw[12] = status;
+    B.phase = (c[12] & 0x80) && want ? 1 : 2;
+    if (B.hold_ms && !B.held) { B.held = 1; B.hold_until = now_ms + B.hold_ms; }
+    return 0;
+}
+
+static int stall_in(int size)
+{
+    B.in_halt = 1;
+    B.stalls_in++;
+    if (size != 13) B.stalls_in_not13++;
+    return -1;
+}
+
+static int fake_bulk(endpoint_t *ep, int size, u8 *data, int finalize)
+{
+    int n;
+    const u8 *src;
+    if (ep->direction == OUT) {
+        if (B.out_halt || B.invalid) { B.out_halt = 1; B.stalls_out++; return -1; }
+        if (ep->toggle != B.out_toggle) { ep->toggle ^= 1; B.lost_cbws++; return 0; }
+        ep->toggle ^= 1; B.out_toggle ^= 1;
+        assert(B.phase == 0);
+        return take_cbw(data, size);
+    }
+    if (B.in_halt || B.invalid)
+        return stall_in(size);
+    if (B.phase == 0) {
+        if (B.idle_in_stall)
+            return stall_in(size);
+        now_ms += HOST_TIMEOUT_MS; B.timeouts++;     /* NAK until the host stops */
+        return -1;
+    }
+    if (B.hold_until > now_ms) {
+        if (B.hold_until > now_ms + HOST_TIMEOUT_MS) {
+            now_ms += HOST_TIMEOUT_MS; B.timeouts++;
+            return -1;
+        }
+        now_ms = B.hold_until;
+    }
+    if (B.phase == 1) { n = B.data_len < size ? B.data_len : size; src = B.data; }
+    else { assert(size >= 13); n = 13; src = B.csw; }
+    B.phase = B.phase == 1 ? 2 : 0;
+    if (ep->toggle != B.in_toggle) {     /* the host drops it as a repeat */
+        B.in_toggle ^= 1;
+        now_ms += HOST_TIMEOUT_MS; B.timeouts++;
+        return -1;
+    }
+    memcpy(data, src, n);
+    ep->toggle ^= 1; B.in_toggle ^= 1;
+    return 0;
+}
+
+static int fake_control(usbdev_t *dev, direction_t dir, int drlen, void *devreq,
+                        int dlen, u8 *data)
+{
+    dev_req_t *dr = devreq;
+    assert(drlen == 8);
+    if (dr->bRequest == GET_MAX_LUN && dr->bmRequestType == 0xa1) {
+        assert(dlen == 1);
+        data[0] = 0;
+        return 0;
+    }
+    if (dr->bRequest == DEV_RESET && dr->bmRequestType == 0x21) {
+        B.bot_resets++; B.invalid = 0; B.phase = 0;   /* toggles, halts stay (BOT 3.1) */
+        return 0;
+    }
+    if (dr->bRequest == CLEAR_FEATURE && dr->bmRequestType == 0x02 &&
+        dr->wValue == ENDPOINT_HALT) {
+        int in = dr->wIndex == 0x81;
+        int *halt = in ? &B.in_halt : &B.out_halt, *tog = in ? &B.in_toggle : &B.out_toggle;
+        assert(in || dr->wIndex == 0x02);
+        B.clears++;
+        if (*halt || !B.no_toggle_reset) *tog = 0;
+        *halt = 0;
+        return 0;
+    }
+    assert(!"unexpected control request");
+    return -1;
+}
+
+static hci_t HC = { fake_bulk, fake_control };
+static usbdev_t *the_dev;
+static int detaches;
+void usb_detach_device(hci_t *c, int a)
+{
+    usbdev_t *d = the_dev;
+    assert(c == &HC && d && d->address == a);
+    d->destroy(d);
+    free(d);
+    the_dev = NULL;
+    detaches++;
+}
+static usbdev_t *plug_dev(void)
+{
+    usbdev_t *d = calloc(1, sizeof(*d));
+    d->controller = &HC; d->address = 2; d->port = 3; d->speed = 2;
+    d->num_endp = 3;
+    d->endpoints[0] = (endpoint_t){ d, 0, SETUP, 0, 64, CONTROL, 0 };
+    d->endpoints[1] = (endpoint_t){ d, 0x81, IN, 0, 512, BULK, 0 };
+    d->endpoints[2] = (endpoint_t){ d, 0x02, OUT, 0, 512, BULK, 0 };
+    the_dev = d;
+    return d;
+}
+
+#define CHECK(x) do { if (!(x)) { fputs(log_text, stderr); \
+    fprintf(stderr, "failed: %s (line %d)\n", #x, __LINE__); abort(); } } while (0)
+static int count(const char *s)
+{
+    int n = 0;
+    for (const char *p = log_text; (p = strstr(p, s)); p++) n++;
+    return n;
+}
+static void fresh(void) { log_text[0] = 0; now_ms = 0; detaches = 0; bridge(); }
+
+int main(void)
+{
+    usbdev_t *d;
+    int cbws;
+    setvbuf(stdout, NULL, _IONBF, 0);
+
+    /* B1: W2's photo. The strict bridge gets the CBW bytes the big-endian
+     * bitfields made (bCBWCBLength 16 and a reserved bit for every
+     * command): it stalls every status read, also after reset recovery;
+     * bulk-out never fails; every stalled read but INQUIRY's data phase is
+     * the 13-byte CSW (the photo's token 000d0d40). The round now gives up
+     * after two reset recoveries instead of 50 TEST UNIT READYs. */
+    fresh(); B.old_layout = 1;
+    d = plug_dev(); usb_msc_force_init(d, 0);
+    CHECK(the_dev == d && usb_msc_disk_state(d) == 0 && MSC_INST(d)->transport_failed);
+    CHECK(B.cbws == 3 && B.not_meaningful == 3 && B.stalls_out == 0);
+    CHECK(B.stalls_in == 7 && B.stalls_in_not13 == 1 && B.bot_resets == 3);
+    CHECK(MSC_INST(d)->resets == 3 && count("reset recovery") == 3 && now_ms == 100);
+    /* B8: the wait's retry of such a device: one round, no START UNIT. */
+    cbws = B.cbws;
+    CHECK(usb_msc_retry_disk(d) == 0 && B.cbws == cbws + 2 && MSC_INST(d)->transport_failed);
+    usb_detach_device(&HC, 2);
+    printf("B1: the old CBW bytes: %d stalled reads, %d of them the CSW, as in W2's photo\n",
+           7, 6);
+
+    /* B2: the same bridge with this branch's bytes and a disk that spins
+     * up for 3 s: ready, no stall, no reset. */
+    fresh(); B.ready_at = 3000;
+    d = plug_dev(); usb_msc_force_init(d, 0);
+    CHECK(usb_msc_disk_state(d) == 1 && B.not_meaningful == 0 && B.stalls_in == 0);
+    CHECK(MSC_INST(d)->resets == 0 && !MSC_INST(d)->transport_failed);
+    CHECK(B.cmds[0x12] == 1 && B.cmds[0x00] == 31 && B.cmds[0x03] == 30);
+    CHECK(B.cmds[0x1b] == 1 && B.start_byte4 == 0x01 && B.cmds[0x25] == 1);
+    CHECK(MSC_INST(d)->numblocks == 624951296 && MSC_INST(d)->blocksize == 512);
+    CHECK(B.last_cbw[13] == 0 && B.last_cbw[14] == 10);   /* READ CAPACITY */
+    CHECK(now_ms >= 3000 && now_ms <= 3100 && log_text[0] == 0);
+    usb_detach_device(&HC, 2);
+    printf("B2: this branch's bytes: ready after %ld ms, START byte 0x%02x\n",
+           now_ms, B.start_byte4);
+
+    /* B3: a bridge that takes nothing before an INQUIRY: INQUIRY is first. */
+    fresh(); B.need_inquiry = 1;
+    d = plug_dev(); usb_msc_force_init(d, 0);
+    CHECK(usb_msc_disk_state(d) == 1 && B.not_meaningful == 0);
+    usb_detach_device(&HC, 2);
+    puts("B3: a bridge that wants INQUIRY first: ready");
+
+    /* B4: the status held 25 s (past two 10 s waits), a bridge that keeps
+     * its toggle on CLEAR_FEATURE and stalls an IN with no command: after
+     * the reset recovery the bulk-out toggles stay apart, every CBW is
+     * dropped, every status read stalls (W2's pattern by another way).
+     * The round gives up; the port reset (the disk wait's next step)
+     * brings it back. */
+    fresh(); B.strict = 0; B.no_toggle_reset = 1; B.idle_in_stall = 1; B.hold_ms = 25000;
+    d = plug_dev(); usb_msc_force_init(d, 0);
+    CHECK(usb_msc_disk_state(d) == 0 && MSC_INST(d)->transport_failed);
+    CHECK(B.lost_cbws == 2 && B.stalls_out == 0 && now_ms < 26000);
+    usb_detach_device(&HC, 2);
+    port_reset();
+    d = plug_dev(); usb_msc_force_init(d, 0);
+    CHECK(usb_msc_disk_state(d) == 1 && MSC_INST(d)->resets == 0);
+    usb_detach_device(&HC, 2);
+    printf("B4: toggles apart after reset recovery: gave up at %ld ms; after a port reset ready\n",
+           now_ms);
+
+    /* B5: the status held 8 s: inside this branch's 10 s, no reset. */
+    fresh(); B.hold_ms = 8000;
+    d = plug_dev(); usb_msc_force_init(d, 0);
+    CHECK(usb_msc_disk_state(d) == 1 && MSC_INST(d)->resets == 0 && B.timeouts == 0);
+    usb_detach_device(&HC, 2);
+    puts("B5: status held 8 s: taken without a reset");
+
+    /* B6: a disk that stays "becoming ready": its sense is kept for the
+     * wait's line; the retry sends a real START UNIT (byte 4 = 0x01). */
+    fresh(); B.ready_at = 1000000000;
+    d = plug_dev(); usb_msc_force_init(d, 0);
+    CHECK(usb_msc_disk_state(d) == 0 && !MSC_INST(d)->transport_failed);
+    CHECK(MSC_INST(d)->sense[0] == 2 && MSC_INST(d)->sense[1] == 4 && MSC_INST(d)->sense[2] == 1);
+    CHECK(usb_msc_retry_disk(d) == 0 && B.cmds[0x1b] == 1 && B.start_byte4 == 0x01);
+    usb_detach_device(&HC, 2);
+    puts("B6: not ready: sense 2/04/01 kept, START UNIT sent as 0x01");
+
+    /* B7: a disk the bridge stopped (02/04/02 "initializing command
+     * required"): the retry's START UNIT starts it; the next round finds
+     * it ready. */
+    fresh(); B.stopped = 1;
+    d = plug_dev(); usb_msc_force_init(d, 0);
+    CHECK(usb_msc_disk_state(d) == 0 && MSC_INST(d)->sense[2] == 2);
+    CHECK(usb_msc_retry_disk(d) == 0 && !B.stopped);
+    CHECK(usb_msc_retry_disk(d) == 1 && usb_msc_disk_state(d) == 1);
+    usb_detach_device(&HC, 2);
+    puts("B7: a stopped disk: started by the retry, ready the next round");
+
+    puts("bridge tests passed");
+    return 0;
+}
+'''
+run('bot-bridge', bot_pre + bot_src_a + bot_model + bot_src_b)

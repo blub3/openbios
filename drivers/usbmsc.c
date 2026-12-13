@@ -158,6 +158,9 @@ reset_transport(usbdev_t *dev)
 	if (MSC_INST(dev)->quirks & USB_MSC_QUIRK_NO_RESET)
 		return MSC_COMMAND_FAIL;
 
+	MSC_INST(dev)->resets++;
+	printk("USB storage at address %d: reset recovery %u\n", dev->address,
+	       MSC_INST(dev)->resets);
 	/* if any of these fails, detach device, as we are lost */
 	if (dev->controller->control(dev, OUT, sizeof(dr), &dr, 0, 0) < 0 ||
 			clear_stall(MSC_INST(dev)->bulk_in) ||
@@ -449,7 +452,7 @@ request_sense(usbdev_t *dev)
 
 static int request_sense_no_media(usbdev_t *dev)
 {
-	u8 buf[19];
+	u8 buf[19] = { 0 };
 	int ret;
 	cmdblock6_t cb;
 	memset(&cb, 0, sizeof(cb));
@@ -461,6 +464,11 @@ static int request_sense_no_media(usbdev_t *dev)
 
 	if (ret)
 		return ret;
+
+	/* For the disk wait's line: key, additional code and qualifier. */
+	MSC_INST(dev)->sense[0] = buf[2] & 0xf;
+	MSC_INST(dev)->sense[1] = buf[12];
+	MSC_INST(dev)->sense[2] = buf[13];
 
 	/* Check if sense key is set to NOT READY. */
 	if ((buf[2] & 0xf) != 2)
@@ -497,6 +505,29 @@ spin_up(usbdev_t *dev)
 				sizeof(cb), 0, 0, 0);
 }
 
+/* INQUIRY, the first command Linux and Windows send; some bridges answer
+ * nothing else before it. The answer itself is not needed here. */
+static int
+inquiry_first(usbdev_t *dev)
+{
+	u8 buf[36];
+	u8 cb[6] = { 0x12, 0, 0, 0, sizeof(buf), 0 };
+	return execute_command(dev, cbw_direction_data_in, cb, sizeof(cb),
+				buf, sizeof(buf), 1);
+}
+
+/* Reset recoveries in one readiness round before it gives up. A device
+ * whose status phase fails even after reset recovery is not helped by
+ * asking it 50 times more; the disk wait resets its port instead (Linux's
+ * usb-storage also goes from the Bulk-Only reset to a port reset). */
+#define USB_MSC_RESETS_PER_ROUND 2
+
+static int
+round_gave_up(usbdev_t *dev, unsigned int resets)
+{
+	return MSC_INST(dev)->resets - resets >= USB_MSC_RESETS_PER_ROUND;
+}
+
 static int
 read_capacity(usbdev_t *dev)
 {
@@ -504,6 +535,7 @@ read_capacity(usbdev_t *dev)
 	memset(&cb, 0, sizeof(cb));
 	cb.command = 0x25;	// read capacity
 	u32 buf[2];
+	unsigned int resets = MSC_INST(dev)->resets;
 
 	usb_debug("Reading capacity of mass storage device.\n");
 	int count = 0, ret;
@@ -514,6 +546,8 @@ read_capacity(usbdev_t *dev)
 		case MSC_COMMAND_OK:
 			break;
 		case MSC_COMMAND_FAIL:
+			if (round_gave_up(dev, resets))
+				break;
 			continue;
 		default: /* if it's worse return */
 			return ret;
@@ -550,17 +584,22 @@ usb_msc_test_unit_ready(usbdev_t *dev)
 	 * are ready much sooner. Use a 5 sec timeout to better accommodate
 	 * devices which fail to respond. */
 	int timeout = 50;
+	unsigned int resets = MSC_INST(dev)->resets;
 
 	usb_debug("  Waiting for device to become ready...");
 
 	/* Initially mark the device ready. */
 	MSC_INST(dev)->ready = USB_MSC_READY;
+	MSC_INST(dev)->transport_failed = 0;
+	memset(MSC_INST(dev)->sense, 0, sizeof(MSC_INST(dev)->sense));
 
 	while (timeout--) {
 		switch (test_unit_ready(dev)) {
 		case MSC_COMMAND_OK:
 			break;
 		case MSC_COMMAND_FAIL:
+			if (round_gave_up(dev, resets))
+				goto transport_failed;
 			mdelay(100);
 			usb_debug(".");
 			continue;
@@ -591,6 +630,8 @@ usb_msc_test_unit_ready(usbdev_t *dev)
 			usb_debug(" OK.");
 			break;
 		case MSC_COMMAND_FAIL:
+			if (round_gave_up(dev, resets))
+				goto transport_failed;
 			mdelay(100);
 			continue;
 		default:
@@ -608,11 +649,18 @@ usb_msc_test_unit_ready(usbdev_t *dev)
 		/* The device is detached and freed: do not write into it. */
 		return USB_MSC_DETACHED;
 	default:
+		if (round_gave_up(dev, resets))
+			goto transport_failed;
 		MSC_INST(dev)->ready = USB_MSC_NOT_READY;
 		return USB_MSC_NOT_READY;
 	}
 
 	return MSC_INST(dev)->ready;
+
+transport_failed:
+	MSC_INST(dev)->transport_failed = 1;
+	MSC_INST(dev)->ready = USB_MSC_NOT_READY;
+	return USB_MSC_NOT_READY;
 }
 
 //
@@ -877,6 +925,9 @@ void usb_msc_force_init(usbdev_t *dev, u32 quirks)
 	MSC_INST(dev)->ud_index = -1;
 	MSC_INST(dev)->map_entries = -2;
 	MSC_INST(dev)->wait_tries = 0;
+	MSC_INST(dev)->resets = 0;
+	MSC_INST(dev)->transport_failed = 0;
+	memset(MSC_INST(dev)->sense, 0, sizeof(MSC_INST(dev)->sense));
 
 	for (i = 1; i < dev->num_endp; i++) {
 		if (dev->endpoints[i].endpoint == 0)
@@ -910,6 +961,9 @@ void usb_msc_force_init(usbdev_t *dev, u32 quirks)
 
 	initialize_luns(dev);
 	usb_debug("  has %d luns\n", MSC_INST(dev)->num_luns);
+
+	if (inquiry_first(dev) == MSC_COMMAND_DETACHED)
+		return;
 
 	/* Test if unit is ready (nothing to do if it isn't). */
 	if (usb_msc_test_unit_ready(dev) != USB_MSC_READY)
@@ -951,6 +1005,10 @@ int usb_msc_retry_disk(usbdev_t *dev)
 	default:
 		break;
 	}
+	/* A round that gave up on the transport: the disk wait resets the
+	 * port (usbehci.c); a START UNIT would only cost another reset. */
+	if (MSC_INST(dev)->transport_failed)
+		return 0;
 	/* The start-up sends START UNIT only after a ready answer, so a disk
 	 * that waits to be told to start (sense 02/04/02) would never be
 	 * ready. Send it here, for the next try. */
