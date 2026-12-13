@@ -95,10 +95,13 @@ typedef struct {
 	unsigned int dCBWTag;
 	unsigned int dCBWDataTransferLength;
 	unsigned char bmCBWFlags;
-	unsigned long bCBWLUN:4;
-	unsigned long:4;
-	unsigned long bCBWCBLength:5;
-	unsigned long:3;
+	/* Bytes, not bitfields. A big-endian compiler (this one) puts a
+	 * bitfield in the high bits of its byte, so the CBW went out with
+	 * byte 14 = cmdlen << 3: bCBWCBLength 16 and a reserved bit set for
+	 * every 6- and 10-byte command. Such a CBW is not meaningful (Bulk-Only
+	 * Transport 5.1, 6.2.2); a strict bridge stalls it. */
+	unsigned char bCBWLUN;		/* bits 3..0 */
+	unsigned char bCBWCBLength;	/* bits 4..0 */
 	unsigned char CBWCB[31 - 15];
 } __attribute__ ((packed)) cbw_t;
 
@@ -108,6 +111,13 @@ typedef struct {
 	unsigned int dCSWDataResidue;
 	unsigned char bCSWStatus;
 } __attribute__ ((packed)) csw_t;
+
+/* The byte positions Bulk-Only Transport 5.1 fixes. offsetof does not compile
+ * on a bitfield, so these also keep bitfields out. */
+_Static_assert(sizeof(cbw_t) == 31 && __builtin_offsetof(cbw_t, bCBWLUN) == 13 &&
+	       __builtin_offsetof(cbw_t, bCBWCBLength) == 14 &&
+	       __builtin_offsetof(cbw_t, CBWCB) == 15, "CBW layout");
+_Static_assert(sizeof(csw_t) == 13, "CSW layout");
 
 enum {
 	/*
@@ -200,12 +210,12 @@ wrap_cbw(cbw_t *cbw, int datalen, cbw_direction dir, const u8 *cmd,
 	tag++;
 	cbw->dCBWSignature = __cpu_to_le32(cbw_signature);
 	cbw->dCBWTag = __cpu_to_le32(tag);
-	cbw->bCBWLUN = lun;
+	cbw->bCBWLUN = lun & 0x0f;
 
 	cbw->dCBWDataTransferLength = __cpu_to_le32(datalen);
 	cbw->bmCBWFlags = dir;
 	memcpy(cbw->CBWCB, cmd, cmdlen);
-	cbw->bCBWCBLength = cmdlen;
+	cbw->bCBWCBLength = cmdlen & 0x1f;
 }
 
 static int
@@ -314,15 +324,15 @@ typedef struct {
 	unsigned char res1;	//1
 	unsigned char res2;	//2
 	unsigned char res3;	//3
-	union {			//4
-		struct {
-			unsigned long start:1;  // for START STOP UNIT
-			unsigned long:7;
-		};
-		unsigned char length;		// for REQUEST SENSE
-	};
+	/* REQUEST SENSE's allocation length; START STOP UNIT's START is bit 0.
+	 * A byte, not a bitfield: on this big-endian compiler the bitfield set
+	 * bit 7, so "START UNIT" went out as 0x80 (a power condition of 8 and
+	 * START = 0). */
+	unsigned char length;	//4
 	unsigned char control;	//5
 } __attribute__ ((packed)) cmdblock6_t;
+_Static_assert(sizeof(cmdblock6_t) == 6 &&
+	       __builtin_offsetof(cmdblock6_t, length) == 4, "6-byte CDB layout");
 
 /**
  * Like readwrite_blocks, but for soft-sectors of 512b size. Converts the
@@ -482,7 +492,7 @@ spin_up(usbdev_t *dev)
 	cmdblock6_t cb;
 	memset(&cb, 0, sizeof(cb));
 	cb.command = 0x1b;
-	cb.start = 1;
+	cb.length = 0x01;	/* START */
 	return execute_command(dev, cbw_direction_data_out, (u8 *) &cb,
 				sizeof(cb), 0, 0, 0);
 }
