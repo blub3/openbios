@@ -554,7 +554,8 @@ static void wait_ready(hci_t *c)
     }
 }
 
-/* A disk with a node and an Apple partition map, listed when found. */
+/* A disk with a node and an Apple partition map (or an MBR with an HFS+
+ * entry), listed when found. */
 static int wait_found(unsigned long long start, int waited)
 {
     hci_t *c;
@@ -584,7 +585,7 @@ static int wait_found(unsigned long long start, int waited)
                    c->reg_base, dev->port, waited ? seconds_since(start) : 0,
                    waited ? "" : " (no wait)");
             if (ud != 1)
-                printk("Disk wait: mac-boot boots ud1, and this disk is ud%d\n", ud);
+                printk("Disk wait: this disk is ud%d; mac-boot tries ud1, then BootX on every USB disk\n", ud);
             return 1;
         }
     }
@@ -602,7 +603,7 @@ void ob_usb_ehci_wait_for_disk(void)
     start = _get_ticks();
     if (!ehci || wait_found(start, 0))
         return;
-    printk("Disk wait: waiting for a USB disk with an Apple partition map: plug it in now\n");
+    printk("Disk wait: waiting for a USB disk with an Apple partition map or an HFS+ MBR entry: plug it in now\n");
     wait_extend = 0;
     next = start;
     for (;;) {
@@ -633,6 +634,6 @@ void ob_usb_ehci_wait_for_disk(void)
             return;
         mdelay(100);
     }
-    printk("Disk wait: no disk with an Apple partition map in %u s; going on\n",
+    printk("Disk wait: no disk with an Apple partition map or an HFS+ MBR entry in %u s; going on\n",
            seconds_since(start));
 }

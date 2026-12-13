@@ -94,12 +94,28 @@ variable keyboard-phandle 0 keyboard-phandle !
 
 \ Boot the tested SSD directly, without relying on HFS blessing metadata.
 \ Keep the boot stick and SSD in their tested ports (SSD alias ud1).
-: mac-boot
-  \ The experimental HDMI transmitter setup runs before both manual and automatic SSD boot.
-  s" xenon-hdmi-audio" evaluate
+: mac-boot-ud1
   0 state-valid !
   0 !load-size
   s" boot ud1:,\System\Library\CoreServices\BootX" evaluate
+;
+
+\ With a second USB disk (ud1, behind the boot stick), mac-boot boots it
+\ exactly as before. Without one (one USB disk alone, no stick), or when
+\ that boot returns, it boots the first USB disk and partition that holds
+\ BootX (macboot.c): an MBR disk needs the partition number.
+: mac-boot
+  \ The experimental HDMI transmitter setup runs before both manual and automatic SSD boot.
+  s" xenon-hdmi-audio" evaluate
+  s" xbox360-ud1?" evaluate if
+    mac-boot-ud1
+    ." mac-boot: ud1 did not boot; looking for BootX on every USB disk" cr
+  then
+  s" xbox360-find-bootx" evaluate if
+    0 state-valid !
+    0 !load-size
+    evaluate
+  then
 ;
 
 : xbox360-autoboot
