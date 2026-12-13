@@ -1013,6 +1013,7 @@ arch_of_init(void)
     bind_func("platform-boot", boot);
     bind_func("(arch-go)", arch_go);
     bind_func("xbox360-boot-wait", xbox360_boot_wait);
+    xbox360_macboot_init();     /* xbox360-ud1?, xbox360-find-bootx */
 
     /* Allocate 8MB memory at load-base */
     fword("load-base");

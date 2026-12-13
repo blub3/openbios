@@ -1054,10 +1054,36 @@ static const u8 *apm_read(usbdev_t *dev, unsigned int offset, u8 *block)
 
 #define APM_SIGNATURE 0x504d	/* "PM" */
 #define APM_SHOWN 16
+#define MBR_TABLE 0x1be		/* 4 entries of 16 bytes, then 0x55 0xAA */
+#define MBR_HFS 0xaf		/* the MBR type of an HFS+ partition */
+
+/* No Apple map: an MBR (block 0's table, kept from the first read) with an
+ * HFS+ entry, as one USB disk alone has it: XeLL's FAT partition first,
+ * Mac OS X behind it (mac-boot then looks for BootX in every partition,
+ * arch/ppc/xbox360/macboot.c). Lists the entry; 1 if there is one. */
+static int mbr_hfs_entry(int ud, const u8 *table)
+{
+	unsigned int i, start, length;
+	const u8 *e;
+	if (table[64] != 0x55 || table[65] != 0xaa)
+		return 0;
+	for (i = 0; i < 4; i++) {
+		e = table + 16 * i;
+		start = e[8] | (e[9] << 8) | (e[10] << 16) | ((unsigned int)e[11] << 24);
+		length = e[12] | (e[13] << 8) | (e[14] << 16) | ((unsigned int)e[15] << 24);
+		if (e[4] != MBR_HFS || !length)
+			continue;
+		printk("MBR on ud%d: entry %u is HFS+ (0xAF) at %u, %u blocks (%u MiB)\n",
+		       ud, i + 1, start, length, length >> 11);
+		return 1;
+	}
+	return 0;
+}
 
 /* Look at a disk once: does it hold an Apple partition map, by the test
  * mac-parts makes (packages/mac-parts.c, macparts_open), and if so, list
- * its entries on the screen. Returns the entry count (> 0), 0 for none,
+ * its entries on the screen. Without one, an MBR with an HFS+ entry counts
+ * as one entry (mbr_hfs_entry). Returns the entry count (> 0), 0 for none,
  * -1 if a read failed: then dev may be detached and freed. */
 int usb_msc_apple_map(usbdev_t *dev)
 {
@@ -1065,6 +1091,7 @@ int usb_msc_apple_map(usbdev_t *dev)
 	unsigned int bs, map_bs, count, i;
 	const u8 *p;
 	u8 *block;
+	u8 table[66] = { 0 };	/* block 0 from MBR_TABLE to its end */
 	char type[33], name[33];
 
 	if (usb_msc_disk_state(dev) != 1)
@@ -1083,6 +1110,7 @@ int usb_msc_apple_map(usbdev_t *dev)
 	 * taken when block 0 says otherwise (mac-parts does the same). */
 	if (!(p = apm_read(dev, 0, block)))
 		goto failed;
+	memcpy(table, p + MBR_TABLE, sizeof(table));
 	map_bs = apm_be16(p + 2);
 	if (map_bs != 512) {
 		if (!(p = apm_read(dev, 512, block)))
@@ -1123,6 +1151,8 @@ int usb_msc_apple_map(usbdev_t *dev)
 	if (count > APM_SHOWN)
 		printk("  (%u entries not shown)\n", count - APM_SHOWN);
 none:
+	if (!msc->map_entries)
+		msc->map_entries = mbr_hfs_entry(msc->ud_index, table);
 	free(block);
 	return msc->map_entries;
 failed:

@@ -49,6 +49,9 @@ extern unsigned int xbox360_trace_group_log[8];
 extern unsigned int xbox360_trace_ic_overwriter;
 int xbox360_trace_ic_slot(int *valid);
 
+/* macboot.c: binds xbox360-ud1? and xbox360-find-bootx for mac-boot. */
+void xbox360_macboot_init(void);
+
 #include "kernel.h"
 
 #endif

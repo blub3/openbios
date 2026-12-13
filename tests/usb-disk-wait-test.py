@@ -362,7 +362,7 @@ int main(void)
     CHECK(count("plug it in now") == 1);
     CHECK(count("ud0 (0781:5567) has no Apple partition map") == 1);
     CHECK(count("Disk wait: ud1 is 0bda:9201 on EHCI ea005000 port 2") == 1);
-    CHECK(count("mac-boot boots ud1, and this disk") == 0);
+    CHECK(count("mac-boot tries ud1") == 0);
     CHECK(found_after() >= 30 && found_after() <= 37);
     CHECK(ms() < 40000);
     check_count_lines(-1);
@@ -373,7 +373,7 @@ int main(void)
     ob_usb_ehci_wait_for_disk();
     CHECK(ms() >= 120000 && ms() < 121000);
     check_count_lines(12);
-    CHECK(count("no disk with an Apple partition map in 120 s; going on") == 1);
+    CHECK(count("no disk with an Apple partition map or an HFS+ MBR entry in 120 s; going on") == 1);
     CHECK(P[0][0].resets == 1 && map_reads == 1);
     printf("case 2: timeout at %ld ms\n", ms());
 
@@ -459,7 +459,7 @@ int main(void)
     plug(0, 0, 0, HIGH_SPEED, 1, 0, 5, 0x152d, 0x0578);   /* SSD first: ud0 */
     plug(1, 0, 0, HIGH_SPEED, 1, 0, 0, 0x0781, 0x5567);   /* stick: ud1 */
     startup(); ob_usb_ehci_wait_for_disk();
-    CHECK(count("mac-boot boots ud1, and this disk is ud0") == 1);
+    CHECK(count("this disk is ud0; mac-boot tries ud1, then BootX on every USB disk") == 1);
     printf("case 11: warning when the map disk is not ud1\n");
 
     /* 12. A port with a device that failed at the start-up is not reset
@@ -647,6 +647,13 @@ static void image(unsigned int bs, unsigned int blocks)
 static void put16(u8 *p, unsigned int v) { p[0] = v >> 8; p[1] = v; }
 static void put32(u8 *p, unsigned int v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
 static void ddm(unsigned int map_bs) { put16(img, 0x4552); put16(img + 2, map_bs); }
+static void mbr(unsigned int i, unsigned int type, unsigned int start, unsigned int len)
+{
+    u8 *e = img + 0x1be + 16 * i;
+    e[4] = type;
+    for (int k = 0; k < 4; k++) { e[8 + k] = start >> (8 * k); e[12 + k] = len >> (8 * k); }
+    img[510] = 0x55; img[511] = 0xAA;
+}
 static void entry(unsigned int offset, unsigned int n, unsigned int start, unsigned int len,
                   const char *name, const char *type)
 {
@@ -754,6 +761,48 @@ int main(void)
     entry(512, 0, 1, 63, "Apple", "Apple_partition_map");
     d = new_dev(512, 1);
     CHECK(usb_msc_apple_map(d) == 1 && count("1 entries") == 1); detach(d);
+
+    /* M1: one USB disk alone (firmware/onedisk): an MBR with XeLL's FAT32
+     * partition first and HFS+ (0xAF) second. Counted as found, from the
+     * same two reads as any disk without an Apple map. */
+    reset(); image(512, 16);
+    mbr(0, 0x0C, 2048, 4194304); mbr(1, 0xAF, 4196352, 620000000);
+    d = new_dev(512, 1);
+    CHECK(usb_msc_apple_map(d) == 1 && reads == 2);
+    CHECK(count("MBR on ud1: entry 2 is HFS+ (0xAF) at 4196352, 620000000 blocks (302734 MiB)\n") == 1);
+    CHECK(usb_msc_apple_map(d) == 1 && reads == 2);   /* from memory */
+    detach(d);
+    /* M2: the boot stick as it is (a FAT boot sector, one FAT32 entry
+     * 0x0C): as before this branch, 0 from two reads, nothing shown. */
+    reset(); image(512, 16);
+    img[0] = 0xEB; img[1] = 0x3C; img[2] = 0x90; mbr(0, 0x0C, 32, 60125184);
+    d = new_dev(512, 1);
+    CHECK(usb_msc_apple_map(d) == 0 && reads == 2 && log_text[0] == 0);
+    detach(d);
+    /* M3, M4: an HFS+ entry of length 0; an 0xAF entry without 0x55 0xAA. */
+    reset(); image(512, 16); mbr(1, 0xAF, 4096, 0);
+    d = new_dev(512, 1);
+    CHECK(usb_msc_apple_map(d) == 0 && log_text[0] == 0); detach(d);
+    reset(); image(512, 16); mbr(1, 0xAF, 4096, 8192); img[511] = 0;
+    d = new_dev(512, 1);
+    CHECK(usb_msc_apple_map(d) == 0 && log_text[0] == 0); detach(d);
+    /* M5: an Apple map with an MBR in block 0 too (a hybrid disk): the map
+     * wins, as in mac-parts; no MBR line. */
+    reset(); image(512, 16); ddm(512);
+    entry(512, 2, 1, 63, "Apple", "Apple_partition_map");
+    entry(1024, 2, 64, 1000, "Leo", "Apple_HFS");
+    mbr(1, 0xAF, 64, 1000);
+    d = new_dev(512, 1);
+    CHECK(usb_msc_apple_map(d) == 2 && count("MBR on") == 0); detach(d);
+    /* M6: 4096-byte sectors: the table from block 0's first 512 bytes. */
+    reset(); image(4096, 8); mbr(0, 0x0B, 1, 100); mbr(3, 0xAF, 128, 4096);
+    d = new_dev(4096, 1);
+    CHECK(usb_msc_apple_map(d) == 1 && count("entry 4 is HFS+ (0xAF) at 128, 4096 blocks (2 MiB)") == 1);
+    detach(d);
+    /* M7: the first read fails: -1 as before, no MBR line. */
+    reset(); image(512, 16); mbr(1, 0xAF, 64, 1000); fail_read_at = 0;
+    d = new_dev(512, 1);
+    CHECK(usb_msc_apple_map(d) == -1 && count("MBR on") == 0);
     puts("map tests passed");
 
     /* R1, R2: not ready for 50 tries: START UNIT is sent; ready next time. */
