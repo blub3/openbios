@@ -29,7 +29,9 @@ typedef enum { SETUP, IN, OUT } direction_t;
 #define __cpu_to_le32(x) __builtin_bswap32((u32)(x))
 #define __le32_to_cpu(x) __builtin_bswap32((u32)(x))
 #define virt_to_phys(p) ((u32)(uintptr_t)(p))
-#define printk(...) ((void)0)
+static int printed;
+static char printed_line[256];
+#define printk(...) (printed++, snprintf(printed_line, sizeof(printed_line), __VA_ARGS__))
 struct device;
 typedef struct { struct device *dev; int endpoint, maxpacketsize, toggle; direction_t direction; } endpoint_t;
 typedef struct { void *instance; u32 reg_base; } controller_t;
@@ -103,6 +105,13 @@ int main(void)
     assert(toggles[0]==0 && toggles[1]==1 && toggles[2]==0 && toggles[3]==1 && toggles[4]==1);
     setup(); assert(control(&d,OUT,8,req,0,NULL)==0 && calls==2 && pids[1]==1);
     setup(); mode=1; assert(bulk(&ep,512,data,0)<0 && !(regs[STS/4]&ASS));
+    /* The same STALL four more times: counted, printed at 2, 3 and 5. */
+    printed=0;
+    for (int i=0; i<4; ++i) { setup(); mode=1; assert(bulk(&ep,512,data,0)<0); }
+    assert(printed==3 && strstr(printed_line, "address 3 ep 129: token=00000040 again (5 times)"));
+    /* Another token is printed in full again. */
+    printed=0; setup(); mode=2; assert(bulk(&ep,512,data,0)<0);
+    assert(printed==1 && strstr(printed_line, "transfer failed token="));
     setup(); mode=2; assert(bulk(&ep,512,data,0)<0 && !(regs[STS/4]&ASS));
     setup(); mode=3; assert(bulk(&ep,512,data,0)<0 && state.failed);
     assert(bulk(&ep,512,data,0)<0 && calls==1);

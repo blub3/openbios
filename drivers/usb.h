@@ -165,6 +165,9 @@ typedef struct {
 	int ud_index;		/* Its alias udN; -1 before its disk node. */
 	int map_entries;	/* The disk wait's look at it; -2 before. */
 	unsigned int wait_tries; /* The disk wait's tries to make it ready. */
+	unsigned int resets;	/* Its Bulk-Only reset recoveries. */
+	u8 transport_failed;	/* Its last readiness round gave up on them. */
+	u8 sense[3];		/* Its last sense: key, ASC, ASCQ. */
 } usbmsc_inst_t;
 
 /* Possible values for quirks field. */
