@@ -570,7 +570,7 @@ cpu_xenon_init(void)
     fword("property");
 
     timer_freq = XBOX360_TIMEBASE_FREQ;
-    PUSH(timer_freq);
+    PUSH(XBOX360_TIMEBASE_DECLARED);
     fword("encode-int");
     push_str("timebase-frequency");
     fword("property");
@@ -580,7 +580,7 @@ cpu_xenon_init(void)
     push_str("clock-frequency");
     fword("property");
 
-    PUSH(XBOX360_TIMEBASE_FREQ * 4);
+    PUSH(XBOX360_BUS_FREQ);
     fword("encode-int");
     push_str("bus-frequency");
     fword("property");
