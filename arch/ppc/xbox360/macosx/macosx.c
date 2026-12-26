@@ -246,10 +246,18 @@ macosx_patch(void)
     //
     // Fix DRAM. XNU must not use the top 16MB, and it doesn't seem to like having the remainder all in one bank.
     //
+    // Bank 1 (a test, Documentation/xbox360/tiger-ram.md) gives Tiger 0x02000000-0x07DFFFFF, 94 MiB that
+    // nothing uses once BootX has jumped to the kernel: the top half of BootX's kernel image area, its
+    // load area, file system cache and malloc zone, and RAM nobody claims. It ends below this firmware
+    // (0x07E00000), where the hardware threads Tiger does not start keep waiting in real mode. Banks 0
+    // and 2 are the two banks of before, unchanged; XNU wants the banks in ascending order.
+    //
     xnu_boot_args->PhysicalDRAM[0].base = 0x00000000; // 0MB start
     xnu_boot_args->PhysicalDRAM[0].size = 0x02000000; // 32MB size TODO: This reduces freezes, but they still may occur.
-    xnu_boot_args->PhysicalDRAM[1].base = 0x10000000; // 256MB start
-    xnu_boot_args->PhysicalDRAM[1].size = 0x0F000000; // 240MB size
+    xnu_boot_args->PhysicalDRAM[1].base = 0x02000000; // 32MB start
+    xnu_boot_args->PhysicalDRAM[1].size = 0x05E00000; // 94MB size, up to the firmware at 0x07E00000
+    xnu_boot_args->PhysicalDRAM[2].base = 0x10000000; // 256MB start
+    xnu_boot_args->PhysicalDRAM[2].size = 0x0F000000; // 240MB size
 
     for (int i = 0; i < kMaxDRAMBanks; i++) {
         if (xnu_boot_args->PhysicalDRAM[i].size == 0)
