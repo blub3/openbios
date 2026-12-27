@@ -122,8 +122,17 @@ ciface_quiesce( unsigned long args[], unsigned long ret[] )
             panic("Failed to handle Mac OS X boot process");
     }
 
+    // Test entry hmk1 only (the hung start at "XNU ready to boot", about 1 in 50): three marks on the
+    // screen, so that the owner's photo of a hung start shows whether the firmware's own shutdown of the
+    // USB and IDE controllers finished. Text only; nothing else changes.
     usb_exit();
+    if (gIsBootX)
+        printk("Quiesce: USB down\n");
     ob_ide_quiesce();
+    if (gIsBootX) {
+        printk("Quiesce: IDE down\n");
+        printk("Quiesce: back to BootX (next its 'Call Kernel!', then the kernel)\n");
+    }
 }
 
 /* ( -- ms ) */
