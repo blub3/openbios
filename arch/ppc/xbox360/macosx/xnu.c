@@ -925,6 +925,113 @@ xnu_get_symtab(macho_sym_context_t *sym_context)
     return 1;
 }
 
+//
+// Test entry hmk2 only (the hung start at "XNU ready to boot", about 1 in 50): a green block at the top
+// right of the screen when the kernel reaches _start. _start+4..+16 (four lis/ori) become a far jump to
+// a stub in the firmware's own memory, which lies outside Tiger's banks. The stub fills two 32x32 tiles
+// of the scanout (4 KiB each, in one piece in the tiled layout), runs the four original instructions
+// (absolute, so they run anywhere) and jumps back to _start+20. Translation is off there (BootX's MSR);
+// the stub uses only r26, r27, r28, r29 and CTR, which _start writes before it reads them, and never
+// touches r3 and r4 (boot args, signature).
+//
+#define HMK_FW_MEM_START        0x07E00000      // the firmware's own 3 MiB
+#define HMK_FW_MEM_END          0x08100000
+#define HMK_TILE_WORDS          1024            // one 32x32 tile at 32 bits a pixel
+#define HMK_GREEN_STORED        0x00FF0000      // xRGB green 0x0000FF00, stored little-endian
+
+#define PPC_LIS(rd, imm)        (0x3C000000 | ((rd) << 21) | ((imm) & 0xFFFF))
+#define PPC_ORI(ra, rs, imm)    (0x60000000 | ((rs) << 21) | ((ra) << 16) | ((imm) & 0xFFFF))
+#define PPC_ADDI(rd, ra, imm)   (0x38000000 | ((rd) << 21) | ((ra) << 16) | ((imm) & 0xFFFF))
+#define PPC_STW(rs, d, ra)      (0x90000000 | ((rs) << 21) | ((ra) << 16) | ((d) & 0xFFFF))
+#define PPC_DCBST(rb)           (0x7C00006C | ((rb) << 11))
+#define PPC_MTCTR(rs)           (0x7C0903A6 | ((rs) << 21))
+#define PPC_BCTR                0x4E800420
+#define PPC_BDNZ(disp)          (0x42000000 | ((disp) & 0xFFFC))
+#define PPC_SYNC                0x7C0004AC
+
+extern void flush_icache_range(char *start, char *stop);
+
+static uint32_t hmk_stub_start[32] __attribute__((aligned(128)));
+
+static void
+patch_handover_block_start(macho_sym_context_t *sym_context)
+{
+    static const uint32_t find[] = {
+        0x7C4802A6, // mflr r2
+        0x3F800000, // lis  r28, hi16(PerProcTable)
+        0x3FC00000, // lis  r30, hi16(BootProcInfo)
+        0x639C0000, // ori  r28, r28, lo16(PerProcTable)
+        0x63DE0000  // ori  r30, r30, lo16(BootProcInfo)
+    };
+    static const uint32_t mask[] = {
+        0xFFFFFFFF, 0xFFFF0000, 0xFFFF0000, 0xFFFF0000, 0xFFFF0000
+    };
+    boot_args_ptr   args;
+    uint32_t        *start;
+    uint32_t        *s = hmk_stub_start;
+    unsigned long   stub, back, block, tiles_x;
+    unsigned int    i, n;
+
+    start = (uint32_t*)macho_resolve_symbol(sym_context, "__start");
+    if (start == NULL) {
+        printk("handover block: no _start, skipped\n");
+        return;
+    }
+    for (i = 0; i < 5; i++) {
+        if ((start[i] & mask[i]) != find[i]) {
+            printk("handover block: _start word %u is 0x%08x, skipped\n", i, start[i]);
+            return;
+        }
+    }
+
+    args = macosx_get_boot_args();
+    if (!args || !args->Video.v_baseAddr || args->Video.v_depth != 32 ||
+        args->Video.v_width < 256 || (args->Video.v_width & 31) != 0) {
+        printk("handover block: no usable video in the boot args, skipped\n");
+        return;
+    }
+
+    stub = (unsigned long)hmk_stub_start;
+    if (stub < HMK_FW_MEM_START || stub + sizeof (hmk_stub_start) > HMK_FW_MEM_END) {
+        printk("handover block: stub at 0x%lx is outside the firmware's memory, skipped\n", stub);
+        return;
+    }
+
+    // Tile row 1 (y 32 to 63), the 4th and 3rd tile from the right.
+    tiles_x = args->Video.v_width / 32;
+    block   = args->Video.v_baseAddr + 4 * (32 * args->Video.v_width + (tiles_x - 4) * HMK_TILE_WORDS);
+    back    = (unsigned long)&start[5];
+
+    n = 0;
+    s[n++] = PPC_LIS(29, block >> 16);
+    s[n++] = PPC_ORI(29, 29, block);
+    s[n++] = PPC_LIS(27, HMK_GREEN_STORED >> 16);
+    s[n++] = PPC_ORI(27, 27, HMK_GREEN_STORED);
+    s[n++] = PPC_ADDI(26, 0, 2 * HMK_TILE_WORDS);   // li r26, 2048
+    s[n++] = PPC_MTCTR(26);
+    s[n++] = PPC_STW(27, 0, 29);                    // 1: stw r27, 0(r29)
+    s[n++] = PPC_DCBST(29);                         //    dcbst 0, r29
+    s[n++] = PPC_ADDI(29, 29, 4);                   //    addi r29, r29, 4
+    s[n++] = PPC_BDNZ(-12);                         //    bdnz 1b
+    s[n++] = PPC_SYNC;
+    for (i = 1; i < 5; i++)
+        s[n++] = start[i];                          // the four original lis/ori
+    s[n++] = PPC_LIS(29, back >> 16);
+    s[n++] = PPC_ORI(29, 29, back);
+    s[n++] = PPC_MTCTR(29);
+    s[n++] = PPC_BCTR;                              // back to _start+20
+    flush_icache_range((char*)hmk_stub_start, (char*)&hmk_stub_start[n]);
+
+    start[1] = PPC_LIS(28, stub >> 16);
+    start[2] = PPC_ORI(28, 28, stub);
+    start[3] = PPC_MTCTR(28);
+    start[4] = PPC_BCTR;
+    flush_icache_range((char*)&start[1], (char*)&start[5]);
+
+    printk("handover block: _start 0x%lx -> stub 0x%lx (%u words), green block at 0x%lx\n",
+        (unsigned long)start, stub, n, block);
+}
+
 int
 xnu_patch(void)
 {
@@ -985,6 +1092,10 @@ xnu_patch(void)
         xnu_patch_consdebug_putc(&kernel_syms);
     }
 #endif
+
+    // Test entry hmk2 only: the green block at _start (above).
+    if (xnu_match_darwin_version(xnu_version, XNU_VERSION_TIGER_MIN, XNU_VERSION_TIGER_MAX))
+        patch_handover_block_start(&kernel_syms);
 
     return 1;
 }
