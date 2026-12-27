@@ -249,10 +249,14 @@ patch_cpu_check(macho_sym_context_t *sym_context, uint32_t xnu_version)
         0x00000000,                 // Init function
         CPU_SUBTYPE_POWERPC_970
     };
+    // Test entry l3q only (AltiVec, quiet): the features word tells Tiger's kernel that the
+    // processor has a vector unit (vector state kept, hw.vectorunit 1); the capabilities word
+    // stays as on the default (no kHasAltivec), so the libraries keep their scalar paths.
+    // Needs the vector hook in XenonPlatform (the entry's own archive); never a default by itself.
     static const uint32_t repl_tiger[] = {
         0xFFFF0000,                 // PVR mask
         PROCESSOR_VERSION_XENON,    // PVR version and revision
-        pfFloat | pfSMPcap | pf128Byte | pf64Bit | pfL2 | pfSCOMFixUp,  // Features
+        pfFloat | pfAltivec | pfSMPcap | pf128Byte | pf64Bit | pfL2 | pfSCOMFixUp,  // Features
         k64Bit | kCache128,         // Capabilities
         0x00000000,                 // Power management features
         0x00000000,                 // Patch features
