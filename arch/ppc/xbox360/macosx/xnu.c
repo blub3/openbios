@@ -948,10 +948,22 @@ xnu_get_symtab(macho_sym_context_t *sym_context)
 #define PPC_BCTR                0x4E800420
 #define PPC_BDNZ(disp)          (0x42000000 | ((disp) & 0xFFFC))
 #define PPC_SYNC                0x7C0004AC
+#define PPC_MFMSR(rd)           (0x7C0000A6 | ((rd) << 21))
+#define PPC_MFLR(rd)            (0x7C0802A6 | ((rd) << 21))
+#define PPC_MTSPR(spr, rs)      (0x7C0003A6 | ((rs) << 21) | (((spr) & 0x1F) << 16) | (((spr) >> 5) << 11))
+#define PPC_RFID                0x4C000024
+#define PPC_SPR_SRR0            26
+#define PPC_SPR_SRR1            27
+#define HMK_BLUE_STORED         0xFF000000      // xRGB blue 0x000000FF, stored little-endian
+#define PPC_LWZ(rd, d, ra)      (0x80000000 | ((rd) << 21) | ((ra) << 16) | ((d) & 0xFFFF))
+#define PPC_CMPWI0(ra)          (0x2C000000 | ((ra) << 16))     // cmpwi cr0, ra, 0
+#define PPC_BNE(disp)           (0x40820000 | ((disp) & 0xFFFC))
 
 extern void flush_icache_range(char *start, char *stop);
 
 static uint32_t hmk_stub_start[32] __attribute__((aligned(128)));
+static uint32_t hmk_stub_trans[32] __attribute__((aligned(128)));
+static volatile uint32_t hmk_trans_once;
 
 static void
 patch_handover_block_start(macho_sym_context_t *sym_context)
@@ -1032,6 +1044,109 @@ patch_handover_block_start(macho_sym_context_t *sym_context)
         (unsigned long)start, stub, n, block);
 }
 
+//
+// Test entry hmk3 only: a blue block right of the green one when the kernel reaches hw_start_trans, the
+// last real-mode moment, after pmap_bootstrap has used the RAM banks (ppc_vm_init). hw_start_trans is
+// "mfmsr r10; ori r10,r10,0x30; mtmsr r10; isync; blr". Its first four words become a far jump through
+// r12 and CTR (volatile at a call) to a stub in the firmware's memory. The stub fills two tiles with
+// blue, then switches translation on and returns to the caller in one step: mfmsr r10; ori r10,r10,0x30;
+// mtsrr0 LR; mtsrr1 r10; rfid. The MSR comes from mfmsr, so HV and SF stay as they are; rfid is context
+// synchronizing like mtmsr + isync. The stub cannot run on after translation is on (it is not mapped).
+// The other processors pass hw_start_trans too (start.s, much later, with Tiger's screen up), where r10
+// to r12, CTR and cr0 are free as well: a flag word lets only the first pass draw.
+//
+static uint32_t
+hmk_emit_fill(uint32_t *s, uint32_t n, unsigned int ra, unsigned int rv, unsigned int rc,
+    unsigned long block, uint32_t colour)
+{
+    s[n++] = PPC_LIS(ra, block >> 16);
+    s[n++] = PPC_ORI(ra, ra, block);
+    s[n++] = PPC_LIS(rv, colour >> 16);
+    s[n++] = PPC_ORI(rv, rv, colour);
+    s[n++] = PPC_ADDI(rc, 0, 2 * HMK_TILE_WORDS);   // li rc, 2048
+    s[n++] = PPC_MTCTR(rc);
+    s[n++] = PPC_STW(rv, 0, ra);                    // 1: stw rv, 0(ra)
+    s[n++] = PPC_DCBST(ra);                         //    dcbst 0, ra
+    s[n++] = PPC_ADDI(ra, ra, 4);                   //    addi ra, ra, 4
+    s[n++] = PPC_BDNZ(-12);                         //    bdnz 1b
+    s[n++] = PPC_SYNC;
+    return n;
+}
+
+static void
+patch_handover_block_trans(macho_sym_context_t *sym_context)
+{
+    static const uint32_t find[] = {
+        0x7D4000A6, // mfmsr r10
+        0x614A0030, // ori   r10, r10, 0x30 (IR | DR)
+        0x7D400124, // mtmsr r10
+        0x4C00012C, // isync
+        0x4E800020  // blr
+    };
+    boot_args_ptr   args;
+    uint32_t        *trans;
+    uint32_t        *s = hmk_stub_trans;
+    unsigned long   stub, block, tiles_x;
+    unsigned int    i;
+    uint32_t        n;
+
+    trans = (uint32_t*)macho_resolve_symbol(sym_context, "_hw_start_trans");
+    if (trans == NULL) {
+        printk("handover block: no hw_start_trans, skipped\n");
+        return;
+    }
+    for (i = 0; i < 5; i++) {
+        if (trans[i] != find[i]) {
+            printk("handover block: hw_start_trans word %u is 0x%08x, skipped\n", i, trans[i]);
+            return;
+        }
+    }
+
+    args = macosx_get_boot_args();
+    if (!args || !args->Video.v_baseAddr || args->Video.v_depth != 32 ||
+        args->Video.v_width < 256 || (args->Video.v_width & 31) != 0) {
+        printk("handover block: no usable video in the boot args, skipped\n");
+        return;
+    }
+
+    stub = (unsigned long)hmk_stub_trans;
+    if (stub < HMK_FW_MEM_START || stub + sizeof (hmk_stub_trans) > HMK_FW_MEM_END) {
+        printk("handover block: stub at 0x%lx is outside the firmware's memory, skipped\n", stub);
+        return;
+    }
+
+    // Tile row 1 (y 32 to 63), the 2nd and 1st tile from the right: right of the green block.
+    tiles_x = args->Video.v_width / 32;
+    block   = args->Video.v_baseAddr + 4 * (32 * args->Video.v_width + (tiles_x - 2) * HMK_TILE_WORDS);
+
+    hmk_trans_once = 0;
+    n = 0;
+    s[n++] = PPC_LIS(11, (unsigned long)&hmk_trans_once >> 16);
+    s[n++] = PPC_ORI(11, 11, (unsigned long)&hmk_trans_once);
+    s[n++] = PPC_LWZ(12, 0, 11);
+    s[n++] = PPC_CMPWI0(12);
+    s[n++] = PPC_BNE(4 * 14);                       // drawn before: to the mfmsr below
+    s[n++] = PPC_ADDI(12, 0, 1);                    // li r12, 1
+    s[n++] = PPC_STW(12, 0, 11);
+    n = hmk_emit_fill(s, n, 11, 12, 10, block, HMK_BLUE_STORED);
+    s[n++] = PPC_MFMSR(10);                         // the bne lands here (word 18)
+    s[n++] = find[1];                               // ori r10, r10, 0x30
+    s[n++] = PPC_MFLR(11);
+    s[n++] = PPC_MTSPR(PPC_SPR_SRR0, 11);           // return to the caller
+    s[n++] = PPC_MTSPR(PPC_SPR_SRR1, 10);           // with translation on
+    s[n++] = PPC_RFID;
+    flush_icache_range((char*)hmk_stub_trans, (char*)&hmk_stub_trans[n]);
+
+    trans[0] = PPC_LIS(12, stub >> 16);
+    trans[1] = PPC_ORI(12, 12, stub);
+    trans[2] = PPC_MTCTR(12);
+    trans[3] = PPC_BCTR;
+    flush_icache_range((char*)&trans[0], (char*)&trans[4]);
+
+    printk("handover block: hw_start_trans 0x%lx -> stub 0x%lx (%u words), blue block at 0x%lx\n",
+        (unsigned long)trans, stub, n, block);
+}
+
 int
 xnu_patch(void)
 {
@@ -1093,9 +1208,11 @@ xnu_patch(void)
     }
 #endif
 
-    // Test entry hmk2 only: the green block at _start (above).
-    if (xnu_match_darwin_version(xnu_version, XNU_VERSION_TIGER_MIN, XNU_VERSION_TIGER_MAX))
+    // Test entries hmk2 and hmk3 only: the green block at _start, the blue one at hw_start_trans (above).
+    if (xnu_match_darwin_version(xnu_version, XNU_VERSION_TIGER_MIN, XNU_VERSION_TIGER_MAX)) {
         patch_handover_block_start(&kernel_syms);
+        patch_handover_block_trans(&kernel_syms);
+    }
 
     return 1;
 }
